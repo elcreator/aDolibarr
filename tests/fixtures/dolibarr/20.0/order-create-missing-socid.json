@@ -1,0 +1,16 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "POST",
+        "path": "/api/index.php/orders",
+        "query": []
+    },
+    "status": 400,
+    "body": {
+        "error": {
+            "code": 400,
+            "message": "Bad Request: socid field missing"
+        }
+    }
+}

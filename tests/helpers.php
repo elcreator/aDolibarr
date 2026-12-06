@@ -1,0 +1,106 @@
+<?php
+
+use Elcreator\aDolibarr\Connection\ConnectionSettings;
+use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
+use Illuminate\Config\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Events\Dispatcher;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Facade;
+
+/** Shared setup for the suite. Helpers are prefixed `adolibarr`. */
+
+const ADOLIBARR_TEST_KEY = 'demo-dolapikey-1234567890abcdef';
+
+function adolibarrPath(string $relative = ''): string
+{
+    return dirname(__DIR__) . ($relative === '' ? '' : '/' . ltrim($relative, '/'));
+}
+
+/** A fresh container with in-memory SQLite built by aFina's migrations. */
+function adolibarrBoot(): Container
+{
+    $container = new Container();
+    Container::setInstance($container);
+    Facade::clearResolvedInstances();
+    Facade::setFacadeApplication($container);
+
+    $capsule = new Capsule();
+    $capsule->addConnection(['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+    $capsule->setEventDispatcher(new Dispatcher(new Container()));
+    $capsule->setAsGlobal();
+    $capsule->bootEloquent();
+    Model::setConnectionResolver($capsule->getDatabaseManager());
+
+    $container->instance('db', $capsule->getDatabaseManager());
+    $container->instance('db.schema', $capsule->schema());
+    $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
+
+    AdolibarrTestCore::$config = [];
+
+    $files = glob(ADOLIBARR_AFINA_PATH . '/database/migrations/*.php') ?: [];
+    sort($files);
+
+    foreach ($files as $file) {
+        (require $file)->up();
+    }
+
+    return $container;
+}
+
+/** A recorded fixture: `['status' => int, 'body' => mixed, ...]`. */
+function adolibarrFixture(string $name, string $version = '20.0'): array
+{
+    $path = adolibarrPath("tests/fixtures/dolibarr/{$version}/{$name}.json");
+
+    return json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+}
+
+/** A fake HTTP response replaying a fixture. */
+function adolibarrReplay(string $name, array $headers = []): \GuzzleHttp\Promise\PromiseInterface
+{
+    $fixture = adolibarrFixture($name);
+
+    return Factory::response(json_encode($fixture['body']), $fixture['status'], $headers + ['Content-Type' => 'application/json']);
+}
+
+/** Any request not matched by a fake fails the test. */
+function adolibarrHttp(array $routes): Factory
+{
+    $http = new Factory();
+    $http->fake($routes)->preventStrayRequests();
+
+    return $http;
+}
+
+function adolibarrSettings(array $override = []): ConnectionSettings
+{
+    return ConnectionSettings::fromArray($override + ['base_url' => 'https://erp.example.test']);
+}
+
+function adolibarrClient(Factory $http, array $settings = [], ?callable $sleep = null): DolibarrClient
+{
+    return new DolibarrClient(adolibarrSettings($settings), ADOLIBARR_TEST_KEY, $http, $sleep ?? static function (int $us): void {
+    });
+}
+
+function adolibarrRemoveTree(string $path): void
+{
+    if (!is_dir($path)) {
+        return;
+    }
+
+    $items = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+
+    foreach ($items as $item) {
+        $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+    }
+
+    @rmdir($path);
+}

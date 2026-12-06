@@ -1,0 +1,47 @@
+{
+  "name": "elcreator/adolibarr",
+  "description": "aDolibarr — Dolibarr ERP connector for Evolution CMS, built on the aFina integration kernel.",
+  "type": "evolutioncms-plugin",
+  "keywords": ["evo", "evocms", "evolution-cms", "dolibarr", "erp", "integration"],
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": "^8.3",
+    "ext-json": "*",
+    "evolution-cms/evolution": "^3.5.9",
+    "elcreator/afina": "@dev"
+  },
+  "require-dev": {
+    "pestphp/pest": "^4.0"
+  },
+  "suggest": {
+    "seiger/scommerce": "Commerce source, through the kernel sCommerce adapter",
+    "evolution-cms/emcp": "Optional MCP tools",
+    "elcreator/azoho": "Accounting companion"
+  },
+  "repositories": [
+    {
+      "type": "path",
+      "url": "../aFina"
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Elcreator\\aDolibarr\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "pest --no-coverage"
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Elcreator\\aDolibarr\\aDolibarrServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    }
+  }
+}

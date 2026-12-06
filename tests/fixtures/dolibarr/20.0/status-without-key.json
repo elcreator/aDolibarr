@@ -1,0 +1,16 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/status",
+        "query": []
+    },
+    "status": 401,
+    "body": {
+        "error": {
+            "code": 401,
+            "message": "Unauthorized: Failed to login to API. No parameter 'HTTP_DOLAPIKEY' on HTTP header (and no parameter DOLAPIKEY in URL)."
+        }
+    }
+}

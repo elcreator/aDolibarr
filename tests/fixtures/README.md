@@ -1,0 +1,36 @@
+# Fixtures
+
+`dolibarr/<major.minor>/*.json` are recorded from a real Dolibarr container by
+`tests/record-fixtures.php` against the stand in `tests/docker/compose.yml`
+(image `adolibarr-dolibarr:20`, built from `dolibarr/dolibarr:20.0.4`).
+Each file records the version, date, request and status; the body is sanitized
+(key-like fields redacted, host rewritten, Restler debug traces removed). All
+data is demo data created by the script. No file is hand-written.
+
+Re-record:
+
+    docker compose -f tests/docker/compose.yml up -d --build
+    # create a throwaway API key for the admin user inside the stand
+    DOLIBARR_URL=http://127.0.0.1:18080 DOLIBARR_KEY=<key> php tests/record-fixtures.php
+
+## Section 4.2 results (Dolibarr 20.0.4)
+
+1. `/status` needs `DOLAPIKEY`: without it, HTTP 401 (`status-without-key`). The client always sends the key.
+2. `stock_warehouses` entries hold `real` and `id` (`product-stock`); `detail_batch` appears only for batch products (not recorded, no batch demo data).
+3. `/stockmovements` rows expose `product_id` and `warehouse_id` (`fk_product`/`fk_entrepot` are null); `datem` and `tms` are unix integers.
+4. `t.tms` is accepted in `sqlfilters` on `/shipments`, `/products` and `/orders` (`*-sqlfilter-tms`). The JSON field `tms` is null on these objects; `date_modification` is present on products, thirdparties and orders but not on shipments.
+5. A shipment exposes `origin_id`, `origin_type` (`commande`), `tracking_number`, `tracking_url` (equal to the number when no URL template) and lines with `origin_line_id` and `fk_elementdet` (`shipment-one`).
+6. `pagination_data` wraps the result (`data` + `pagination{total,page,page_count,limit}`) on `/products` only; thirdparties, orders, shipments, warehouses and stockmovements ignore it and return a plain list. The client accepts either shape.
+7. Order lines: `price_base_type: "TTC"` is ignored on `POST /orders` lines, `subprice` is taken as excl. tax (`order-lines`: 15.00 gives total_ttc 36.00 for qty 2 at 20 %). `multicurrency_subprice` and `multicurrency_code` are accepted, but with main currency equal to the order currency this cannot show how they convert.
+8. Empty list: `/thirdparties` answers 404 "Thirdparties not found" (also past the last page), while `/orders`, `/products`, `/shipments` answer 200 `[]`. Both mean the end of the list.
+9. `code_client` stays null when omitted (default numbering module); no auto-numbering through the API.
+10. Shipping contact: `POST /orders/{id}/contact/{contactid}/SHIPPING` works (source defaults to external); a `/external` suffix is not a route (404). The order then lists the contact in `contacts_ids`.
+11. Trigger codes `SHIPPING_CLOSED`, `STOCK_MOVEMENT` and `RECEPTION_CLOSED` exist in the 20.0.4 source; no webhook delivery was recorded.
+12. Not verified: Multicompany is not installed on the stand.
+13. Not verified: the interventions module is not enabled on the stand.
+
+Further observations used by the client and the health check:
+
+- A disabled or unauthorized module answers 403 `Forbidden` (`probe-supplierorders-module-off`), indistinguishable from a missing right.
+- `sqlfilters` values cannot contain a single quote: backslash and doubled-quote forms match nothing, a double-quoted value is rejected by Dolibarr's injection guard. `in` takes `'a','b'` without parentheses (`products-sqlfilter-in`, `-bad-syntax`).
+- Errors use `{"error":{"code","message"}}`; creating an order without `socid` is 400.

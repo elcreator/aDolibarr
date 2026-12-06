@@ -1,0 +1,14 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/products",
+        "query": {
+            "sqlfilters": "(t.label:like:'%O''Brien%')",
+            "limit": 5
+        }
+    },
+    "status": 200,
+    "body": []
+}

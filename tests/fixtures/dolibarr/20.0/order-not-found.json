@@ -1,0 +1,16 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/orders/999999",
+        "query": []
+    },
+    "status": 404,
+    "body": {
+        "error": {
+            "code": 404,
+            "message": "Not Found: Order not found"
+        }
+    }
+}

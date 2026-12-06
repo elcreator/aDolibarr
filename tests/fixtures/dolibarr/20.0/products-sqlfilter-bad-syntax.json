@@ -1,0 +1,19 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/products",
+        "query": {
+            "sqlfilters": "(t.ref:in:(DEMO-SKU-1,DEMO-SKU-2))",
+            "limit": 5
+        }
+    },
+    "status": 400,
+    "body": {
+        "error": {
+            "code": 400,
+            "message": "Bad Request: Error when validating parameter sqlfilters -> Bad syntax of the search string: (t.ref:in:(DEMO-SKU-1,DEMO-SKU-2))"
+        }
+    }
+}

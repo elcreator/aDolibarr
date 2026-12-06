@@ -1,0 +1,18 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/thirdparties",
+        "query": {
+            "sqlfilters": "(t.nom:=:'no-such-company')"
+        }
+    },
+    "status": 404,
+    "body": {
+        "error": {
+            "code": 404,
+            "message": "Not Found: Thirdparties not found"
+        }
+    }
+}

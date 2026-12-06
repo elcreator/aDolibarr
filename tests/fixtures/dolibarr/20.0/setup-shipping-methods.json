@@ -1,0 +1,36 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/setup/dictionary/shipping_methods",
+        "query": []
+    },
+    "status": 200,
+    "body": [
+        {
+            "id": "1",
+            "code": "CATCH",
+            "label": "In-Store Collection",
+            "description": "In-store collection by the customer",
+            "tracking": "",
+            "module": null
+        },
+        {
+            "id": "2",
+            "code": "TRANS",
+            "label": "Generic transport service",
+            "description": "Generic transport service",
+            "tracking": "",
+            "module": null
+        },
+        {
+            "id": "5",
+            "code": "UPS",
+            "label": "UPS",
+            "description": "United Parcel Service",
+            "tracking": "http://wwwapps.ups.com/etracking/tracking.cgi?InquiryNumber2=&InquiryNumber3=&tracknums_displayed=3&loc=fr_FR&TypeOfInquiryNumber=T&HTMLVersion=4.0&InquiryNumber22=&InquiryNumber32=&track=Track&Suivi.x=64&Suivi.y=7&Suivi=Valider&InquiryNumber1={TRACKID}",
+            "module": null
+        }
+    ]
+}

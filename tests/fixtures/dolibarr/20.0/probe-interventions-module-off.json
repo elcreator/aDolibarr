@@ -1,0 +1,18 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/interventions",
+        "query": {
+            "limit": 1
+        }
+    },
+    "status": 403,
+    "body": {
+        "error": {
+            "code": 403,
+            "message": "Forbidden"
+        }
+    }
+}
