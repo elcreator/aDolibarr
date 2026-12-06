@@ -1,0 +1,357 @@
+<?php
+
+namespace Elcreator\aDolibarr\Orders;
+
+use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
+use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
+use Elcreator\aDolibarr\Sync\CustomerSync;
+use Elcreator\aDolibarr\Sync\SyncFailure;
+use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Commerce\CustomerSnapshot;
+use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationConflictException;
+use Elcreator\aFina\Operations\OperationNotSentException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationResult;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\References\ExternalReference;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+
+/**
+ * Exports one commerce order to a Dolibarr sales order: create (or adopt the order
+ * that already carries our `ref_ext`), validate, read back. Each step has its own
+ * idempotency key, so a retry continues from the last completed step and a crash
+ * between the POST and the local write is healed by the `ref_ext` lookup instead
+ * of a second order.
+ *
+ * The export state lives in the kernel reference of the order (`sales_order`
+ * entity): `created`, `validated` or `conflict`, with the Dolibarr ref and lines hash.
+ */
+final class OrderExporter
+{
+    public const ENTITY = 'sales_order';
+    public const SCOPE = 'erp.order.create';
+
+    /** Client codes a later attempt can get past; everything else needs an operator. */
+    public const RETRYABLE = ['CONNECTION_UNREACHABLE', 'TIMEOUT', 'RATE_LIMITED', 'SERVER_ERROR', 'INVALID_RESPONSE'];
+
+    private ?string $mainCurrency = null;
+
+    public function __construct(
+        private DolibarrClient $client,
+        private OrderProviderInterface $orders,
+        private CustomerSync $customers,
+        private OrderLineBuilder $builder,
+        private ExternalReferenceRepository $references,
+        private OperationRunner $runner,
+        private SyncScope $scope,
+        private OrderExportSettings $settings,
+    ) {
+    }
+
+    /**
+     * @param string $commerceSource the source the payment allocation names; '' accepts any
+     * @return array<string, mixed> receipt: state, Dolibarr id and ref
+     * @throws SyncFailure
+     */
+    public function export(string $orderId, string $paymentMethod, string $commerceSource = ''): array
+    {
+        $local = $this->scope->reference(self::ENTITY, 'order', $orderId);
+        $binding = $this->references->find($local);
+        $created = null;
+
+        if ($binding !== null && $this->done($binding)) {
+            return $this->receipt($orderId, $binding, 'unchanged');
+        }
+
+        if ($binding === null) {
+            // Always the current order: events arrive in any order and their payload is a view.
+            $order = $this->load($orderId);
+
+            if ($order->deleted || in_array($order->status, $this->settings->skipStatuses, true)
+                || $order->environment !== $this->scope->environment
+                || ($commerceSource !== '' && $commerceSource !== $order->source)) {
+                return ['order_id' => $orderId, 'state' => 'skipped'];
+            }
+
+            $this->checkCurrency($order);
+            $draft = $this->builder->build($order, $this->customers->resolve($this->customer($order)), $paymentMethod);
+            $created = $this->create($orderId, $draft);
+            $binding = $this->references->attach(new ReferenceBinding($local, (string) $created['id'], [
+                'ref_ext' => $draft->refExt(),
+                'socid' => $draft->socid(),
+                'state' => 'created',
+                'lines_hash' => $draft->linesHash(),
+                'warehouse_id' => $draft->warehouseId,
+                'adopted' => (bool) $created['adopted'],
+            ]));
+        }
+
+        $id = (int) $binding->externalId;
+        $meta = (array) $binding->metadata;
+        // A flagged conflict is read back again: once the operator adjusted the order, it clears.
+        unset($meta['conflict']);
+
+        if ($this->settings->autoValidate && !in_array($meta['state'] ?? '', ['validated', 'conflict'], true) && (int) ($created['statut'] ?? 0) < 1) {
+            $this->validate($orderId, $id, (int) ($meta['warehouse_id'] ?? 0));
+        }
+
+        $remote = $this->readBack($local, $id, $meta);
+        $state = $this->settings->autoValidate ? 'validated' : 'created';
+        $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => $state, 'ref' => (string) ($remote['ref'] ?? ''), 'verified' => true] + $meta));
+
+        return $this->receipt($orderId, $binding, (bool) ($meta['adopted'] ?? false) ? 'adopted' : 'exported');
+    }
+
+    private function done(ExternalReference $binding): bool
+    {
+        $meta = (array) $binding->metadata;
+
+        return ($meta['verified'] ?? false) === true
+            && (($meta['state'] ?? '') === 'validated' || (!$this->settings->autoValidate && ($meta['state'] ?? '') === 'created'));
+    }
+
+    private function load(string $orderId): OrderSnapshot
+    {
+        try {
+            return $this->orders->get($orderId);
+        } catch (NotFoundException) {
+            throw new SyncFailure('NOT_FOUND', "Order {$orderId} does not exist in the shop.");
+        }
+    }
+
+    private function customer(OrderSnapshot $order): CustomerSnapshot
+    {
+        $c = $order->contact;
+        $name = trim((string) ($c['name'] ?? trim(($c['first_name'] ?? '') . ' ' . ($c['last_name'] ?? ''))));
+
+        return new CustomerSnapshot($order->source, $order->customerId, $order->guestIdentity, $name, (string) ($c['email'] ?? ''), (string) ($c['phone'] ?? ''));
+    }
+
+    private function checkCurrency(OrderSnapshot $order): void
+    {
+        $main = $this->settings->mainCurrency ?? ($this->mainCurrency ??= strtoupper(trim((string) $this->client->get('setup/conf/MAIN_MONNAIE')->data)));
+
+        if ($order->currency !== $main) {
+            throw new SyncFailure('CURRENCY_UNSUPPORTED', "The order currency {$order->currency} is not the Dolibarr main currency {$main}.");
+        }
+    }
+
+    /** @return array{id: int, statut: int, adopted: bool} */
+    private function create(string $orderId, DolibarrOrderDraft $draft): array
+    {
+        $failure = null;
+        $request = new OperationRequest(
+            idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/create/{$orderId}",
+            class: OperationClass::NORMAL_WRITE,
+            body: $draft->body(),
+            scope: self::SCOPE,
+            connectionId: $this->scope->connectionId,
+            environment: $this->scope->environment,
+            target: "order:{$orderId}",
+            recovery: RecoveryStrategy::QUERY,
+        );
+
+        $result = $this->run($request, function () use ($draft, &$failure): array {
+            // Adopt before creating: the order may exist from an attempt whose outcome was lost.
+            try {
+                $existing = $this->findByRefExt($draft->refExt());
+            } catch (DolibarrException $e) {
+                $failure = $e;
+
+                throw new OperationNotSentException($e->getMessage(), 0, $e);
+            }
+
+            if ($existing !== null) {
+                return $existing + ['adopted' => true];
+            }
+
+            try {
+                return ['id' => (int) $this->client->request('POST', 'orders', [], $draft->body())->data, 'statut' => 0, 'adopted' => false];
+            } catch (DolibarrException $e) {
+                throw $this->classify($e, $failure);
+            }
+        }, function () use ($draft): Recovery {
+            try {
+                $found = $this->findByRefExt($draft->refExt());
+            } catch (\Throwable $e) {
+                return Recovery::inconclusive($e->getMessage());
+            }
+
+            return $found === null ? Recovery::absent() : Recovery::found($found + ['adopted' => false]);
+        });
+
+        return $this->settle($result, $failure, 'The order creation') + ['statut' => 0, 'adopted' => false];
+    }
+
+    private function validate(string $orderId, int $id, int $warehouseId): void
+    {
+        $failure = null;
+        $body = ['idwarehouse' => $warehouseId, 'notrigger' => 0];
+        $request = new OperationRequest(
+            idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/validate/{$orderId}",
+            class: OperationClass::NORMAL_WRITE,
+            body: $body,
+            scope: self::SCOPE,
+            connectionId: $this->scope->connectionId,
+            environment: $this->scope->environment,
+            target: "dolibarr_order:{$id}",
+            recovery: RecoveryStrategy::QUERY,
+        );
+
+        $result = $this->run($request, function () use ($id, $body, &$failure): array {
+            try {
+                $this->client->request('POST', "orders/{$id}/validate", [], $body);
+            } catch (DolibarrException $e) {
+                if ($e->errorCode !== 'NOT_MODIFIED') { // already validated
+                    throw $this->classify($e, $failure);
+                }
+            }
+
+            return ['id' => $id];
+        }, function () use ($id): Recovery {
+            try {
+                $status = (int) ($this->client->get("orders/{$id}")->data['statut'] ?? -1);
+            } catch (\Throwable $e) {
+                return Recovery::inconclusive($e->getMessage());
+            }
+
+            return match (true) {
+                $status >= 1 => Recovery::found(['id' => $id]),
+                $status === 0 => Recovery::absent(),
+                default => Recovery::inconclusive("Unexpected order status {$status}."),
+            };
+        });
+
+        $this->settle($result, $failure, 'The order validation');
+    }
+
+    /**
+     * Compares what Dolibarr holds with what was sent. A difference is never repaired
+     * automatically: the order is flagged and an operator adjusts it.
+     *
+     * @param array<string, mixed> $meta
+     * @return array<string, mixed>
+     */
+    private function readBack(ReferenceQuery $local, int $id, array $meta): array
+    {
+        $remote = $this->client->get("orders/{$id}")->data;
+
+        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['lines']) || !is_array($remote['lines'])) {
+            throw new SyncFailure('INVALID_RESPONSE', "The read-back of Dolibarr order {$id} has an unexpected shape.", true);
+        }
+
+        $mismatch = match (true) {
+            (string) $remote['ref_ext'] !== (string) ($meta['ref_ext'] ?? '') => 'ref_ext',
+            (int) ($remote['socid'] ?? 0) !== (int) ($meta['socid'] ?? 0) => 'thirdparty',
+            DolibarrOrderDraft::hashLines($remote['lines']) !== ($meta['lines_hash'] ?? '') => 'lines',
+            default => null,
+        };
+
+        if ($mismatch !== null) {
+            // Kept linked, so no replay creates a second order.
+            $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'conflict', 'conflict' => $mismatch] + $meta));
+
+            throw new SyncFailure('ORDER_STATE_CONFLICT', "Dolibarr order {$id} differs from the EVO order ({$mismatch}); adjust it in Dolibarr.");
+        }
+
+        if ($this->settings->autoValidate && (int) ($remote['statut'] ?? 0) < 1) {
+            throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} is not validated after validation.", true);
+        }
+
+        return $remote;
+    }
+
+    /**
+     * The single order carrying this `ref_ext`. Looked up with sqlfilters: Dolibarr's
+     * injection guard refuses a `ref_ext` with colons in the `/orders/ref_ext/` path.
+     *
+     * @return array{id: int, statut: int}|null
+     * @throws DolibarrException also CONFLICT when several orders carry it
+     */
+    private function findByRefExt(string $refExt): ?array
+    {
+        try {
+            $rows = $this->client->get('orders', ['sqlfilters' => Sqlfilter::criterion('t.ref_ext', '=', $refExt), 'limit' => 2])->data;
+        } catch (DolibarrException $e) {
+            if ($e->errorCode === 'NOT_FOUND') {
+                return null;
+            }
+
+            throw $e;
+        }
+
+        $rows = is_array($rows) ? array_values(array_filter($rows, static fn ($row) => is_array($row) && ($row['ref_ext'] ?? null) === $refExt)) : [];
+
+        if (count($rows) > 1) {
+            throw new DolibarrException('CONFLICT', "Several Dolibarr orders carry ref_ext {$refExt}.");
+        }
+
+        return $rows === [] ? null : ['id' => (int) $rows[0]['id'], 'statut' => (int) ($rows[0]['statut'] ?? 0)];
+    }
+
+    /**
+     * Maps a failed write to what the runner records. A definite refusal is recorded as
+     * not sent, so the step runs again once the operator fixed the cause; its code
+     * (kept in $failure) decides whether the delivery retries or waits for the operator.
+     * Anything else may have reached Dolibarr and is left unknown for the ref_ext lookup.
+     */
+    private function classify(DolibarrException $e, ?DolibarrException &$failure): \Throwable
+    {
+        if (in_array($e->errorCode, ['RATE_LIMITED', 'VALIDATION', 'AUTH_INVALID', 'PERMISSION_DENIED', 'MODULE_DISABLED', 'NOT_FOUND'], true)) {
+            $failure = $e;
+
+            return new OperationNotSentException($e->getMessage(), 0, $e);
+        }
+
+        return $e;
+    }
+
+    private function run(OperationRequest $request, callable $effect, callable $recover): OperationResult
+    {
+        try {
+            return $this->runner->run($request, $effect, $recover);
+        } catch (OperationConflictException $e) {
+            throw new SyncFailure('IDEMPOTENCY_MISMATCH', $e->getMessage());
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function settle(OperationResult $result, ?DolibarrException $failure, string $what): array
+    {
+        if ($result->succeeded()) {
+            return (array) $result->result;
+        }
+
+        if ($failure !== null && $result->state === OperationState::PENDING) {
+            throw new SyncFailure($failure->errorCode, $failure->getMessage(), in_array($failure->errorCode, self::RETRYABLE, true));
+        }
+
+        if ($result->needsRecovery() || $result->retryable()) {
+            throw new SyncFailure('OPERATION_UNKNOWN', "{$what} has no confirmed outcome yet.", true);
+        }
+
+        throw new SyncFailure('OPERATION_FAILED', "{$what} was rejected: " . ($result->error ?? 'no detail'));
+    }
+
+    /** @return array<string, mixed> */
+    private function receipt(string $orderId, ExternalReference $binding, string $outcome): array
+    {
+        return [
+            'order_id' => $orderId,
+            'state' => (string) ($binding->metadata['state'] ?? ''),
+            'outcome' => $outcome,
+            'dolibarr_order_id' => (int) $binding->externalId,
+            'ref' => (string) ($binding->metadata['ref'] ?? ''),
+        ];
+    }
+}

@@ -1,0 +1,11 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/orders/ref_ext/evo:default:order:1001",
+        "query": []
+    },
+    "status": 403,
+    "body": "Access refused to 192.0.2.1 by SQL or Script injection protection in main.inc.php:analyseVarsForSqlAndScriptsInjection type=2<br>\nTry to go back, fix data of your form and resubmit it. You can contact also your technical support.\n<!--\npage=/api/index.php/orders/ref_ext/evo:default:order:1001 paramtype=2 paramkey=0 paramvalue=/api/index.php/orders/ref_ext/evo:default:order:1001\n-->"
+}

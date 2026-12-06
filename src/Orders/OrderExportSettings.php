@@ -1,0 +1,89 @@
+<?php
+
+namespace Elcreator\aDolibarr\Orders;
+
+/** Sales order export settings of one connection (`sales_order`, `tax`, `currency`, `stock` config sections). */
+final readonly class OrderExportSettings
+{
+    public const TRIGGER_PAYMENT_CAPTURED = 'payment_captured';
+
+    /**
+     * @param array<string, string> $exportOnByPaymentMethod payment method code => trigger
+     * @param list<string> $exportOnKinds PaymentCaptured ledger kinds that export
+     * @param list<int> $skipStatuses order statuses that are never exported
+     */
+    public function __construct(
+        public string $exportOn = self::TRIGGER_PAYMENT_CAPTURED,
+        public array $exportOnByPaymentMethod = [],
+        public array $exportOnKinds = ['deposit', 'final', 'manual'],
+        public array $skipStatuses = [0, 9, 13],
+        public string $unmappedLine = 'fail',
+        public string $shippingProductRef = 'SHIPPING',
+        public string $adjustmentProductRef = 'ADJUSTMENT',
+        public string $adjustmentLabel = 'Price adjustment (EVO)',
+        public string $totalTolerance = '0.01',
+        public string $totalMismatch = 'adjustment_line',
+        public bool $pricesIncludeTax = true,
+        public string $taxMode = 'mapping',
+        public string $currencyMode = 'main_only',
+        public ?string $mainCurrency = null,
+        public bool $autoValidate = true,
+        public string $defaultWarehouse = 'default',
+        public string $notePublicTemplate = "{delivery.title}\n{user.name}\n{delivery.address}\n{delivery.zip} {delivery.city}\n{delivery.country}\n{delivery.pickup_point_id}",
+        public string $notePrivateTemplate = "EVO order {reference} (#{id})\nPayment method: {payment_method}",
+    ) {
+        $allowed = [
+            'unmapped_line' => [$unmappedLine, ['fail', 'free_text']],
+            'total_mismatch' => [$totalMismatch, ['adjustment_line', 'fail']],
+            'tax.mode' => [$taxMode, ['mapping', 'none']],
+            // multicurrency and convert_to_main need verified Dolibarr field names first.
+            'currency.mode' => [$currencyMode, ['main_only']],
+        ];
+
+        foreach ($allowed as $name => [$value, $values]) {
+            if (!in_array($value, $values, true)) {
+                throw new \InvalidArgumentException("Unsupported {$name}: {$value}.");
+            }
+        }
+
+        if (!is_numeric($totalTolerance) || (float) $totalTolerance < 0) {
+            throw new \InvalidArgumentException('The total tolerance is a non-negative decimal.');
+        }
+    }
+
+    /** @param array<string, mixed> $config `cms.settings.aDolibarr` or a connection's override of it */
+    public static function fromConfig(array $config): self
+    {
+        $order = (array) ($config['sales_order'] ?? []);
+        $tax = (array) ($config['tax'] ?? []);
+        $currency = (array) ($config['currency'] ?? []);
+        $defaults = new self();
+
+        return new self(
+            (string) ($order['export_on'] ?? $defaults->exportOn),
+            array_map('strval', (array) ($order['export_on_by_payment_method'] ?? [])),
+            array_values(array_map('strval', (array) ($order['export_on_kinds'] ?? $defaults->exportOnKinds))),
+            array_values(array_map('intval', (array) ($order['skip_statuses'] ?? $defaults->skipStatuses))),
+            (string) ($order['unmapped_line'] ?? $defaults->unmappedLine),
+            (string) ($order['shipping_product_ref'] ?? $defaults->shippingProductRef),
+            (string) ($order['adjustment_product_ref'] ?? $defaults->adjustmentProductRef),
+            (string) ($order['adjustment_label'] ?? $defaults->adjustmentLabel),
+            (string) ($order['total_tolerance'] ?? $defaults->totalTolerance),
+            (string) ($order['total_mismatch'] ?? $defaults->totalMismatch),
+            (bool) ($tax['prices_include_tax'] ?? $defaults->pricesIncludeTax),
+            (string) ($tax['mode'] ?? $defaults->taxMode),
+            (string) ($currency['mode'] ?? $defaults->currencyMode),
+            isset($currency['main']) && $currency['main'] !== '' ? strtoupper((string) $currency['main']) : null,
+            (bool) ($order['auto_validate'] ?? $defaults->autoValidate),
+            (string) ($config['stock']['default_warehouse'] ?? $defaults->defaultWarehouse),
+            (string) ($order['note_public_template'] ?? $defaults->notePublicTemplate),
+            (string) ($order['note_private_template'] ?? $defaults->notePrivateTemplate),
+        );
+    }
+
+    /** The trigger in force for a payment method. */
+    public function triggerFor(string $paymentMethod): string
+    {
+        return $this->exportOnByPaymentMethod[$paymentMethod] ?? $this->exportOn;
+    }
+}

@@ -1,0 +1,57 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "POST",
+        "path": "/api/index.php/orders",
+        "query": [],
+        "body": {
+            "socid": 4,
+            "date": 1796551200,
+            "ref_client": "1001",
+            "ref_ext": "evo:default:order:1001",
+            "mode_reglement_id": 6,
+            "shipping_method_id": 2,
+            "warehouse_id": 1,
+            "note_public": "Courier\nWeb Customer\nDemo street 1\n81101 Bratislava\nSK",
+            "note_private": "EVO order 1001 (#1001)\nPayment method: card",
+            "lines": [
+                {
+                    "fk_product": 1,
+                    "product_type": 0,
+                    "qty": 2,
+                    "subprice": 12.5,
+                    "tva_tx": 20,
+                    "desc": "Demo mug",
+                    "label": "Demo mug",
+                    "ref_ext": "evo:line:0:DEMO-SKU-1",
+                    "rang": 1
+                },
+                {
+                    "fk_product": 2,
+                    "product_type": 0,
+                    "qty": 1,
+                    "subprice": 7,
+                    "tva_tx": 20,
+                    "desc": "Demo poster",
+                    "label": "Demo poster",
+                    "ref_ext": "evo:line:1:DEMO-SKU-2",
+                    "rang": 2
+                },
+                {
+                    "fk_product": 4,
+                    "product_type": 1,
+                    "qty": 1,
+                    "subprice": 4,
+                    "tva_tx": 20,
+                    "desc": "Courier",
+                    "label": "Courier",
+                    "ref_ext": "evo:line:shipping",
+                    "rang": 3
+                }
+            ]
+        }
+    },
+    "status": 200,
+    "body": 2
+}

@@ -141,7 +141,8 @@ final class DolibarrClient
                 throw $this->transportError($e->getMessage());
             }
 
-            if ($response->status() < 300 || $response->status() >= 400) {
+            // 304 is an answer, not a redirect: Dolibarr sends it for an order that is already validated.
+            if ($response->status() < 300 || $response->status() >= 400 || $response->status() === 304) {
                 return $response;
             }
 
@@ -187,6 +188,7 @@ final class DolibarrClient
             $status === 401 => 'AUTH_INVALID',
             $status === 403 => 'PERMISSION_DENIED',
             $status === 404 => 'NOT_FOUND',
+            $status === 304 => 'NOT_MODIFIED',
             $status === 409 => 'CONFLICT',
             $status === 429 => 'RATE_LIMITED',
             $status === 501 => 'MODULE_DISABLED',

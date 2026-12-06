@@ -93,7 +93,10 @@ function sanitize(mixed $value, string $field): mixed
 
         global $url;
 
-        return str_replace([$url, 'localhost:18080'], [BASE_HOST_PLACEHOLDER, 'dolibarr.example.test'], $value);
+        $value = str_replace([$url, 'localhost:18080'], [BASE_HOST_PLACEHOLDER, 'dolibarr.example.test'], $value);
+
+        // Error pages echo the client address; keep it out of the fixtures (documentation range).
+        return (string) preg_replace('/\b\d{1,3}(?:\.\d{1,3}){3}\b/', '192.0.2.1', $value);
     }
 
     return $value;
@@ -112,14 +115,14 @@ $dir = __DIR__ . "/fixtures/dolibarr/{$m[1]}.{$m[2]}";
 @mkdir($dir, 0775, true);
 
 /** Writes one fixture; the response is stored as received apart from sanitizing. */
-function record(string $name, string $method, string $path, array $query, array $response): void
+function record(string $name, string $method, string $path, array $query, array $response, ?array $body = null): void
 {
     global $dir, $full, $fixtureKey;
 
     $data = [
         'dolibarr_version' => $full,
         'recorded_at' => gmdate('Y-m-d'),
-        'request' => ['method' => $method, 'path' => '/api/index.php/' . ltrim($path, '/'), 'query' => $query],
+        'request' => ['method' => $method, 'path' => '/api/index.php/' . ltrim($path, '/'), 'query' => $query] + ($body === null ? [] : ['body' => $body]),
         'status' => $response['status'],
         'body' => sanitize($response['body'] ?? $response['raw'], ''),
     ];
@@ -300,6 +303,53 @@ get('thirdparties-by-ref-ext', 'thirdparties', ['sqlfilters' => "(t.ref_ext:=:'e
 get('thirdparties-by-email-single', 'thirdparties', ['sqlfilters' => "(t.email:=:'jane.demo@example.test')", 'limit' => 2]);
 get('thirdparties-by-email-twin', 'thirdparties', ['sqlfilters' => "(t.email:=:'twin.demo@example.test')", 'limit' => 2]);
 get('product-by-ref-not-found', 'products/ref/NO-SUCH-SKU');
+
+// Sales order export (D03). The body is what OrderLineBuilder builds for the test order 1001
+// (tests/Unit/OrderExportTest.php compares the two), so the replay matches a real round trip.
+$shippingProduct = findId('products', "(t.ref:=:'SHIPPING')") ?? (int) must(call('POST', 'products', [], [
+    'ref' => 'SHIPPING', 'label' => 'Shipping', 'price' => 0, 'price_base_type' => 'HT', 'tva_tx' => 20, 'status' => 1, 'status_buy' => 0, 'type' => 1,
+]), 'shipping product');
+get('product-by-ref-demo-sku-2', 'products/ref/DEMO-SKU-2');
+get('product-by-ref-shipping', 'products/ref/SHIPPING');
+get('setup-conf-main-currency', 'setup/conf/MAIN_MONNAIE');
+get('setup-payment-types', 'setup/dictionary/payment_types', ['limit' => 20]);
+// A ref_ext with colons in the URL path trips Dolibarr's injection guard (403), so lookups use sqlfilters.
+get('order-by-ref-ext-colon-refused', 'orders/ref_ext/evo:default:order:1001');
+get('orders-by-ref-ext-absent', 'orders', ['sqlfilters' => "(t.ref_ext:=:'evo:default:order:999999')", 'limit' => 2]);
+
+$exportId = findId('orders', "(t.ref_ext:=:'evo:default:order:1001')");
+
+if ($exportId === null) {
+    $body = [
+        'socid' => $webCustomer,
+        'date' => 1796551200,
+        'ref_client' => '1001',
+        'ref_ext' => 'evo:default:order:1001',
+        'mode_reglement_id' => 6,
+        'shipping_method_id' => 2,
+        'warehouse_id' => $wh1,
+        'note_public' => "Courier\nWeb Customer\nDemo street 1\n81101 Bratislava\nSK",
+        'note_private' => "EVO order 1001 (#1001)\nPayment method: card",
+        'lines' => [
+            ['fk_product' => $products['DEMO-SKU-1'], 'product_type' => 0, 'qty' => 2, 'subprice' => 12.5, 'tva_tx' => 20, 'desc' => 'Demo mug', 'label' => 'Demo mug', 'ref_ext' => 'evo:line:0:DEMO-SKU-1', 'rang' => 1],
+            ['fk_product' => $products['DEMO-SKU-2'], 'product_type' => 0, 'qty' => 1, 'subprice' => 7, 'tva_tx' => 20, 'desc' => 'Demo poster', 'label' => 'Demo poster', 'ref_ext' => 'evo:line:1:DEMO-SKU-2', 'rang' => 2],
+            ['fk_product' => $shippingProduct, 'product_type' => 1, 'qty' => 1, 'subprice' => 4, 'tva_tx' => 20, 'desc' => 'Courier', 'label' => 'Courier', 'ref_ext' => 'evo:line:shipping', 'rang' => 3],
+        ],
+    ];
+    $created = call('POST', 'orders', [], $body);
+    $exportId = (int) must($created, 'export order');
+    record('order-export-create', 'POST', 'orders', [], $created, $body);
+
+    $validate = ['idwarehouse' => $wh1, 'notrigger' => 0];
+    $validated = call('POST', "orders/{$exportId}/validate", [], $validate);
+    must($validated, 'export validate');
+    record('order-export-validate', 'POST', "orders/{$exportId}/validate", [], $validated, $validate);
+    // Validating again answers 304 with an empty body.
+    record('order-export-validate-again', 'POST', "orders/{$exportId}/validate", [], call('POST', "orders/{$exportId}/validate", [], $validate), $validate);
+}
+
+get('orders-by-ref-ext-found', 'orders', ['sqlfilters' => "(t.ref_ext:=:'evo:default:order:1001')", 'limit' => 2]);
+get('order-export-readback', "orders/{$exportId}");
 
 // Error shapes.
 $bad = call('GET', 'orders/999999');
