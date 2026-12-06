@@ -38,5 +38,12 @@ return [
     'error_server_error' => 'Dolibarr failed to process the request.',
     'error_invalid_response' => 'Dolibarr sent a response that is not valid JSON.',
     'error_redirect_refused' => 'Dolibarr redirected the request to another host.',
+    'error_customer_ambiguous' => 'More than one Dolibarr thirdparty matches this customer. Link the right one by hand.',
+    'error_customer_identity_missing' => 'The customer has no user id and no guest identity.',
+    'error_operation_unknown' => 'The thirdparty creation has no confirmed outcome yet. It will be checked again.',
+    'error_operation_failed' => 'Dolibarr rejected the thirdparty creation.',
+    'error_unmapped_product' => 'No Dolibarr product is mapped to this SKU. Add the mapping and retry.',
+    'error_sku_duplicate_local' => 'Several shop products share this SKU. Make the SKU unique.',
+    'error_product_sku_missing' => 'The order line has no SKU.',
     'error_version_unsupported' => 'Dolibarr :version is older than the supported 18.0.',
 ];

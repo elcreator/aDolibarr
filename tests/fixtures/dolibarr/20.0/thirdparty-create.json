@@ -1,0 +1,11 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "POST",
+        "path": "/api/index.php/thirdparties",
+        "query": []
+    },
+    "status": 200,
+    "body": 4
+}
