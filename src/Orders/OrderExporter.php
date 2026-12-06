@@ -153,7 +153,9 @@ final class OrderExporter
         $request = new OperationRequest(
             idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/create/{$orderId}",
             class: OperationClass::NORMAL_WRITE,
-            body: $draft->body(),
+            // The order itself stays out of the request hash: a changed order or a second payment
+            // reuses the key, waits for an unresolved attempt and then exports the current order.
+            body: ['order_id' => $orderId, 'ref_ext' => $draft->refExt()],
             scope: self::SCOPE,
             connectionId: $this->scope->connectionId,
             environment: $this->scope->environment,

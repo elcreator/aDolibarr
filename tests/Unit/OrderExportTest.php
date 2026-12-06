@@ -203,18 +203,6 @@ final class AdolibarrKilled extends RuntimeException
 {
 }
 
-/** The throwable $call ends with; fails the test when it returns. */
-function adolibarrCaught(callable $call): Throwable
-{
-    try {
-        $call();
-    } catch (Throwable $e) {
-        return $e;
-    }
-
-    throw new RuntimeException('Expected an exception, none was thrown.');
-}
-
 function adolibarrMoney(string $amount): Money
 {
     return Money::fromDecimalString($amount, 'EUR');
@@ -633,7 +621,7 @@ it('maps export failures to retryable and permanent delivery errors', function (
     'Dolibarr fails during the create' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500), RetryableIntegrationException::class, 'OPERATION_UNKNOWN'],
 ]);
 
-it('refuses to reuse the create key for a different order body', function () {
+it('waits for an unresolved create, then exports with the current data instead of dying on IDEMPOTENCY_MISMATCH', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $dolibarr->onCreate = fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500);
     $stack = adolibarrOrderStack($dolibarr);
@@ -641,12 +629,39 @@ it('refuses to reuse the create key for a different order body', function () {
 
     expect(fn () => $stack->subscriber->handle($event))->toThrow(RetryableIntegrationException::class);
 
-    // The order changed in the shop while the first outcome was unknown.
-    $stack->shop->orders['1001'] = adolibarrOrder(['cost' => '0'], [], '38.40');
+    // A second payment by another method changes the order body while the first outcome is unknown.
+    $stack->mappings->put(new MappingChange('payment_method', 'bank', 7, ADOLIBARR_OCONN, 'live'));
+    $dolibarr->onCreate = null;
+    $second = adolibarrView(adolibarrCapture('final', 'live', '1001', 'bank'), $stack->subscriber->id());
 
-    $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
-    expect($e)->toBeInstanceOf(PermanentIntegrationException::class)
-        ->and($e->getMessage())->toStartWith('IDEMPOTENCY_MISMATCH:');
+    // Dolibarr holds no order for the ref_ext: recovery proves the first attempt absent, the current order is sent.
+    expect($stack->subscriber->handle($second)->kind)->toBe('succeeded');
+
+    $create = DB::table('afina_operations')->where('idempotency_key', 'like', '%/order/create/1001')->first();
+    expect($dolibarr->creates)->toBe(1)
+        ->and($create->state)->toBe('succeeded')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
+});
+
+it('waits for a running create of a changed order, then adopts the order by ref_ext and verifies it', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr, [], new AdolibarrKillingRunner(new DatabaseOperationRunner(60)));
+    $stack->mappings->put(new MappingChange('payment_method', 'bank', 7, ADOLIBARR_OCONN, 'live'));
+
+    expect(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())))->toThrow(AdolibarrKilled::class);
+
+    // A second payment by another method: a different order body, the same create key.
+    $second = adolibarrView(adolibarrCapture('final', 'live', '1001', 'bank'), $stack->subscriber->id());
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle($second));
+
+    expect($e)->toBeInstanceOf(RetryableIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('OPERATION_UNKNOWN:');
+
+    Carbon::setTestNow(Carbon::now()->addSeconds(61));
+
+    expect($stack->subscriber->handle($second)->kind)->toBe('succeeded')
+        ->and($dolibarr->creates)->toBe(1)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
 });
 
 it('adds an adjustment line for a total that disagrees with the lines, or fails when told to', function () {

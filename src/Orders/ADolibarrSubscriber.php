@@ -43,11 +43,19 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
     /** Mapping domains whose failure items a saved mapping can unblock. */
     private const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE, OrderLineBuilder::WAREHOUSE];
 
+    private ?OrderExporter $built = null;
+
+    /** @param OrderExporter|\Closure(): OrderExporter $exporter a closure builds it on first use */
     public function __construct(
-        private OrderExporter $exporter,
+        private OrderExporter|\Closure $exporter,
         private SyncScope $scope,
         private OrderExportSettings $settings,
     ) {
+    }
+
+    private function exporter(): OrderExporter
+    {
+        return $this->exporter instanceof OrderExporter ? $this->exporter : ($this->built ??= ($this->exporter)());
     }
 
     public function id(): string
@@ -111,7 +119,7 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             }
 
             try {
-                $exports[] = $this->exporter->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
+                $exports[] = $this->exporter()->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
             } catch (SyncFailure $e) {
                 throw self::integrationError($e->errorCode, $e->getMessage(), $e->retryable, $e->messageKey(), $e->mappingKey, $e);
             } catch (DolibarrException $e) {

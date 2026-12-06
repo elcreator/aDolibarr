@@ -2,10 +2,28 @@
 
 namespace Elcreator\aDolibarr;
 
+use Elcreator\aDolibarr\Connection\ConnectionSettings;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
+use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
+use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
+use Elcreator\aDolibarr\Orders\OrderExporter;
+use Elcreator\aDolibarr\Orders\OrderExportSettings;
+use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Sync\CustomerSync;
+use Elcreator\aDolibarr\Sync\ProductIdentity;
+use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\ProductProviderInterface;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\References\ExternalReferenceRepository;
 use EvolutionCMS\ServiceProvider;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Client\Factory;
 
 /**
@@ -45,6 +63,75 @@ class aDolibarrServiceProvider extends ServiceProvider
         } else {
             $this->app->afterResolving(ConnectorRegistry::class, $register);
         }
+
+        // Subscribers go in when the registry appears: before the delivery worker reads the
+        // minimisation policy, and never while the provider registers.
+        $subscribe = fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app);
+
+        if ($this->app->resolved(SubscriptionRegistry::class)) {
+            $subscribe($this->app->make(SubscriptionRegistry::class), $this->app);
+        } else {
+            $this->app->afterResolving(SubscriptionRegistry::class, $subscribe);
+        }
+    }
+
+    /** One order-export subscriber per active Dolibarr connection; a site without any changes nothing. */
+    private function subscribe(SubscriptionRegistry $registry, Container $app): void
+    {
+        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enable', true)) {
+            return;
+        }
+
+        try {
+            // A fresh install has no kernel tables yet.
+            if (!$app['db']->connection()->getSchemaBuilder()->hasTable('afina_connections')) {
+                return;
+            }
+
+            $connections = array_filter(
+                $app->make(ConnectionRepository::class)->list(DolibarrConnector::ID),
+                static fn (Connection $c) => in_array($c->status(), ['active', 'degraded'], true),
+            );
+
+            foreach ($connections as $connection) {
+                $subscriber = $this->subscriber($connection, $app);
+                $subscriber->register($registry, $app['config']);
+                $subscriber->requeueOnMapping($app->make(MappingRepository::class), $app->make(DeliveryOperations::class));
+            }
+        } catch (\Throwable $e) {
+            // The site keeps working without the integration; the operator sees the error in the log.
+            if (function_exists('report')) {
+                report($e);
+            }
+        }
+    }
+
+    /** Everything that needs the API key or the shop is built on first use, not at registration. */
+    private function subscriber(Connection $connection, Container $app): ADolibarrSubscriber
+    {
+        $config = (array) $app['config']->get('cms.settings.' . self::NAME);
+        $connectionConfig = $connection->config();
+        $merged = array_replace_recursive($config, array_intersect_key($connectionConfig, array_flip(['sales_order', 'tax', 'currency', 'stock'])));
+        $scope = new SyncScope($connection->id(), $connection->environment(), (string) ($connectionConfig['site'] ?? $config['site'] ?? 'default'));
+        $settings = OrderExportSettings::fromConfig($merged);
+
+        $exporter = static function () use ($app, $connection, $config, $scope, $settings): OrderExporter {
+            $env = (string) ($connection->config()['api_key_env'] ?? '');
+            $apiKey = $env !== '' ? (string) getenv($env) : (string) ($app->make(ConnectionRepository::class)->credentials($connection->id())['api_key'] ?? '');
+            $client = new DolibarrClient(ConnectionSettings::fromArray($connection->config(), (array) ($config['client'] ?? [])), $apiKey, $app->make(Factory::class));
+            $shop = $app->bound(OrderProviderInterface::class) ? $app->make(OrderProviderInterface::class) : $app->make('Elcreator\aFina\SCommerce\SCommerceAdapter');
+            $products = $app->bound(ProductProviderInterface::class) ? $app->make(ProductProviderInterface::class) : $shop;
+            $references = $app->make(ExternalReferenceRepository::class);
+            $mappings = $app->make(MappingRepository::class);
+            $runner = $app->make(OperationRunner::class);
+            $hmacKey = (string) ($config['identity']['hmac_key'] ?? '');
+            $customers = new CustomerSync($client, $references, $runner, $scope, $hmacKey !== '' ? $hmacKey : hash('sha256', 'adolibarr/guest/' . $scope->connectionId));
+            $builder = new OrderLineBuilder(new ProductIdentity($client, $references, $mappings, $products, $scope), $mappings, $scope, $settings);
+
+            return new OrderExporter($client, $shop, $customers, $builder, $references, $runner, $scope, $settings);
+        };
+
+        return new ADolibarrSubscriber($exporter, $scope, $settings);
     }
 
     public function boot(): void

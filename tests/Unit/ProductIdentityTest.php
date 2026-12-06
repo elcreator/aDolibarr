@@ -117,23 +117,25 @@ it('prefers an operator mapping over the automatic link', function () {
 it('does not look in Dolibarr when automatic linking is off', function () {
     $http = adolibarrProductHttp();
 
-    expect(fn () => adolibarrProductIdentity($http, null, false)->resolve('DEMO-SKU-1'))
-        ->toThrow(fn (SyncFailure $e) => $e->errorCode === 'UNMAPPED_PRODUCT');
+    $e = adolibarrCaught(fn () => adolibarrProductIdentity($http, null, false)->resolve('DEMO-SKU-1'));
+    expect($e)->toBeInstanceOf(SyncFailure::class)->and($e->errorCode)->toBe('UNMAPPED_PRODUCT');
     $http->assertNothingSent();
 });
 
 it('rejects a ref that differs only in case', function () {
     $http = adolibarrHttp([ADOLIBARR_P . '*' => adolibarrReplay('product-by-ref')]);
 
-    expect(fn () => adolibarrProductIdentity($http)->resolve('demo-sku-1'))
-        ->toThrow(fn (SyncFailure $e) => $e->errorCode === 'UNMAPPED_PRODUCT');
+    $e = adolibarrCaught(fn () => adolibarrProductIdentity($http)->resolve('demo-sku-1'));
+    expect($e)->toBeInstanceOf(SyncFailure::class)->and($e->errorCode)->toBe('UNMAPPED_PRODUCT');
 });
 
 it('fails on a duplicated shop SKU and on a missing SKU', function () {
     $identity = adolibarrProductIdentity(adolibarrProductHttp());
 
-    expect(fn () => $identity->resolve('DUP'))->toThrow(fn (SyncFailure $e) => $e->errorCode === 'SKU_DUPLICATE_LOCAL' && !$e->retryable);
-    expect(fn () => $identity->resolve('  '))->toThrow(fn (SyncFailure $e) => $e->errorCode === 'PRODUCT_SKU_MISSING');
+    $e = adolibarrCaught(fn () => $identity->resolve('DUP'));
+    expect($e)->toBeInstanceOf(SyncFailure::class)->and($e->errorCode)->toBe('SKU_DUPLICATE_LOCAL')->and($e->retryable)->toBe(false);
+    $e = adolibarrCaught(fn () => $identity->resolve('  '));
+    expect($e)->toBeInstanceOf(SyncFailure::class)->and($e->errorCode)->toBe('PRODUCT_SKU_MISSING');
 });
 
 it('has an operator message for every failure code', function () {
