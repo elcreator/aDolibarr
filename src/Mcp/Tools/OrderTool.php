@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('adolibarr.order')]
-#[Description('Read-only. Where a shop order stands in Dolibarr: state (exported, cancelled, conflict, failed, paused, retrying, pending, awaiting_full_payment, not_seen; paused: Dolibarr is down and pause.next_probe_at says when aFina tries again), the Dolibarr order id, ref and export state, the live Dolibarr status and totals, and its deliveries, newest first (kind export: its payments; kind cancel: its cancelled-and-refunded order events, e.g. ORDER_CANCEL_BLOCKED), with error code, the mapping they wait for and the translated remedy. Use first when the owner says an order is not in Dolibarr.')]
+#[Description('Read-only. Where a shop order stands in Dolibarr: state (exported, cancelled, conflict, failed, paused, retrying, pending, awaiting_full_payment, awaiting_payment_record, parked, not_seen; paused: Dolibarr is down and pause.next_probe_at says when aFina tries again; awaiting_payment_record: the shop has not recorded the payment yet, the delivery waits for free and wakes when the shop order is updated; parked: another wait for a known condition, see the delivery park), the Dolibarr order id, ref and export state, the live Dolibarr status and totals, and its deliveries, newest first (kind export: its payments; kind cancel: its cancelled-and-refunded order events, e.g. ORDER_CANCEL_BLOCKED), with error code, the mapping they wait for, the translated remedy and, while parked, the aFina park (code, reason, waits_for, since, until) and next_at, its next check. Use first when the owner says an order is not in Dolibarr.')]
 #[IsReadOnly]
 class OrderTool extends ADolibarrTool
 {

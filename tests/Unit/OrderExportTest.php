@@ -73,6 +73,8 @@ final class AdolibarrFakeDolibarr
     public ?Closure $tamper = null;
     public ?Closure $onCreate = null;
     public ?Closure $onLookup = null;
+    /** @var (Closure(): mixed)|null runs before the validate POST; a non-null answer replaces it */
+    public ?Closure $onValidate = null;
     /** @var (Closure(string): mixed)|null answers every request while Dolibarr is down */
     public ?Closure $outage = null;
     /** @var (Closure(): mixed)|null answers the liveness check instead of the recorded status */
@@ -141,6 +143,10 @@ final class AdolibarrFakeDolibarr
 
     private function validate(): mixed
     {
+        if ($this->onValidate !== null && ($answer = ($this->onValidate)()) !== null) {
+            return $answer;
+        }
+
         if ($this->validated) {
             return adolibarrReplay('order-export-validate-again');
         }
@@ -1234,129 +1240,171 @@ it('exports a gift-card-paid order through the delivery worker with the giftcard
         && $r->data()['mode_reglement_id'] === 8 && str_contains($r->data()['note_private'], 'Payment method: giftcard'));
 });
 
-it('retries an unpaid-looking order while the shop has not recorded the same capture, then exports it', function () {
-    $dolibarr = new AdolibarrFakeDolibarr();
+/**
+ * Stands in for aFina's sCommerce ledger consumer: recording the capture makes the order paid, and
+ * aFina's order ingest then publishes an OrderUpdated of the order, as the sCommerce payment events do.
+ */
+final class AdolibarrFakeLedger implements Elcreator\aFina\Delivery\EventSubscriberInterface
+{
+    public bool $broken = false;
+    public bool $publishes = true;
+
+    public function __construct(private AdolibarrFakeShop $shop, private SubscriptionRegistry $registry)
+    {
+    }
+
+    public function id(): string
+    {
+        return ADolibarrSubscriber::SHOP_LEDGER_CONSUMER;
+    }
+
+    public function eventTypes(): array
+    {
+        return [PaymentCaptured::TYPE];
+    }
+
+    public function handle(IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
+    {
+        if ($this->broken) {
+            throw new PermanentIntegrationException('LEDGER_BROKEN: the ledger refused the payment.');
+        }
+
+        $this->shop->orders['1001'] = adolibarrOrder();
+
+        if ($this->publishes) {
+            (new OutboxPublisher($this->registry, 'eu'))->publish(adolibarrOrderUpdated(1, 3));
+        }
+
+        return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded([]);
+    }
+}
+
+/** An unpaid-looking order 1001, the ledger stand-in and a worker, aDolibarr subscribed before the ledger. */
+function adolibarrLedgerStack(AdolibarrFakeDolibarr $dolibarr): object
+{
     $stack = adolibarrOrderStack($dolibarr);
     $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 0);
     $registry = new SubscriptionRegistry();
     $config = new Repository();
     $stack->subscriber->register($registry, $config);
-    // Stands in for aFina's sCommerce ledger consumer: recording the capture makes the order paid.
-    $ledger = new class ($stack->shop) implements Elcreator\aFina\Delivery\EventSubscriberInterface {
-        public function __construct(private AdolibarrFakeShop $shop)
-        {
-        }
+    $stack->ledger = new AdolibarrFakeLedger($stack->shop, $registry);
+    $registry->register($stack->ledger, '', SubscriptionRegistry::ALL);
+    $stack->registry = $registry;
+    $stack->worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')));
+    $stack->delivery = fn (string $consumer, string $type = PaymentCaptured::TYPE) => DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
+        ->where('d.consumer_id', $consumer)->where('e.event_type', $type)->select('d.*')->first();
 
-        public function id(): string
-        {
-            return ADolibarrSubscriber::SHOP_LEDGER_CONSUMER;
-        }
+    return $stack;
+}
 
-        public function eventTypes(): array
-        {
-            return [PaymentCaptured::TYPE];
-        }
+it('parks an unpaid-looking order while the shop has not recorded the same capture, and the order update wakes it to export', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrLedgerStack($dolibarr);
+    $consumer = $stack->subscriber->id();
 
-        public function handle(IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
-        {
-            $this->shop->orders['1001'] = adolibarrOrder();
+    (new OutboxPublisher($stack->registry, 'eu'))->publish(adolibarrCapture());
+    $first = $stack->worker->run();
+    $parked = ($stack->delivery)($consumer);
 
-            return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded([]);
-        }
-    };
-    $registry->register($ledger, '', SubscriptionRegistry::ALL);
-    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')));
-
-    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
-    $first = $worker->run();
-    $delivery = DB::table('afina_deliveries')->where('consumer_id', $stack->subscriber->id())->first();
-
-    // aDolibarr ran before the ledger consumer of the same event.
-    expect($first->retried)->toBe(1)
-        ->and($first->succeeded)->toBe(1)
-        ->and($delivery->status)->toBe(DeliveryStatus::RETRY)
-        ->and($delivery->last_error)->toContain('AWAITING_PAYMENT_RECORD')
+    // aDolibarr ran before the ledger consumer of the same event; parking cost nothing and paused nothing.
+    expect($first->toArray())->toMatchArray(['parked' => 1, 'succeeded' => 2, 'retried' => 0, 'dead' => 0])
+        ->and($parked->status)->toBe(DeliveryStatus::PARKED)
+        ->and((int) $parked->attempts)->toBe(0)
+        ->and($parked->park_code)->toBe('AWAITING_PAYMENT_RECORD')
+        // Woken by the order event: the first recheck would only come a minute later.
+        ->and(Carbon::parse($parked->next_at)->equalTo(Carbon::now()))->toBeTrue()
+        ->and(($stack->delivery)(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(adolibarrPause($consumer)?->paused_at)->toBeNull()
         ->and($dolibarr->creates)->toBe(0);
 
-    Carbon::setTestNow(Carbon::now()->addHours(2));
+    // The clock does not move: only the order event can have made it due.
+    $stack->worker->run();
+    $done = ($stack->delivery)($consumer);
 
-    expect($worker->run()->succeeded)->toBe(1)
-        ->and($dolibarr->creates)->toBe(1);
+    expect($done->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($done->park_code)->toBeNull()
+        ->and((int) $done->attempts)->toBe(1)
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1)
+        ->and(DB::table('afina_delivery_wakes')->count())->toBe(0)
+        ->and(($stack->delivery)($consumer, 'OrderUpdated')->status)->toBe(DeliveryStatus::SUCCEEDED);
 });
 
-it('keeps waiting while the shop ledger delivery of the capture is dead, and exports once both are redelivered', function () {
+it('parks on the shop order with the AWAITING_PAYMENT_RECORD code, without using up an attempt', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
-    $stack = adolibarrOrderStack($dolibarr);
-    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 0);
-    $registry = new SubscriptionRegistry();
-    $config = new Repository();
-    $stack->subscriber->register($registry, $config);
-    // aFina's sCommerce ledger consumer, failing for good until it is fixed.
-    $ledger = new class ($stack->shop) implements Elcreator\aFina\Delivery\EventSubscriberInterface {
-        public bool $broken = true;
+    $stack = adolibarrLedgerStack($dolibarr);
+    $stack->ledger->broken = true;
+    $consumer = $stack->subscriber->id();
 
-        public function __construct(private AdolibarrFakeShop $shop)
-        {
-        }
+    (new OutboxPublisher($stack->registry, 'eu'))->publish(adolibarrCapture());
 
-        public function id(): string
-        {
-            return ADolibarrSubscriber::SHOP_LEDGER_CONSUMER;
-        }
-
-        public function eventTypes(): array
-        {
-            return [PaymentCaptured::TYPE];
-        }
-
-        public function handle(IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
-        {
-            if ($this->broken) {
-                throw new PermanentIntegrationException('LEDGER_BROKEN: the ledger refused the payment.');
-            }
-
-            $this->shop->orders['1001'] = adolibarrOrder();
-
-            return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded([]);
-        }
-    };
-    $registry->register($ledger, '', SubscriptionRegistry::ALL);
-    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')));
-    $delivery = fn (string $consumer) => DB::table('afina_deliveries')->where('consumer_id', $consumer)->first();
-    $statuses = [];
-
-    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
-
-    foreach (range(1, 10) as $run) {
-        $worker->run();
-        $statuses[] = $delivery($stack->subscriber->id())->status;
-        Carbon::setTestNow(Carbon::now()->addHours(2));
-
-        if (end($statuses) === DeliveryStatus::DEAD) {
-            break;
-        }
+    foreach (range(1, 8) as $run) {
+        $stack->worker->run();
+        Carbon::setTestNow(Carbon::now()->addHours(7));
     }
 
-    expect($delivery(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::DEAD)
-        ->and(end($statuses))->toBe(DeliveryStatus::DEAD)
-        ->and($statuses)->not->toContain(DeliveryStatus::SUCCEEDED)
-        ->and($delivery($stack->subscriber->id())->last_error)->toContain('AWAITING_PAYMENT_RECORD:')->toContain('is dead')
-        ->toContain(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)
+    $parked = ($stack->delivery)($consumer);
+
+    expect($parked->status)->toBe(DeliveryStatus::PARKED)
+        ->and((int) $parked->attempts)->toBe(0)
+        ->and($parked->park_code)->toBe('AWAITING_PAYMENT_RECORD')
+        ->and($parked->error_code)->toBe('AWAITING_PAYMENT_RECORD')
+        ->and((int) $parked->park_checks)->toBe(8)
+        ->and(json_decode($parked->wake_on, true))->toBe([['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '1001']])
+        ->and(DB::table('afina_delivery_wakes')->where('delivery_id', $parked->id)->pluck('subject_key')->all())->toBe(['scommerce/order/1001'])
+        ->and(adolibarrPause($consumer)?->paused_at)->toBeNull()
+        ->and($dolibarr->creates)->toBe(0);
+});
+
+it('keeps a capture whose shop ledger delivery is dead parked with a hint, and exports once only the ledger is redelivered', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrLedgerStack($dolibarr);
+    $stack->ledger->broken = true;
+    $consumer = $stack->subscriber->id();
+
+    (new OutboxPublisher($stack->registry, 'eu'))->publish(adolibarrCapture());
+    $stack->worker->run();
+    $stack->worker->run();
+    Carbon::setTestNow(Carbon::now()->addMinutes(5));
+    $stack->worker->run();
+    $parked = ($stack->delivery)($consumer);
+
+    expect(($stack->delivery)(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::DEAD)
+        ->and($parked->status)->toBe(DeliveryStatus::PARKED)
+        ->and((int) $parked->attempts)->toBe(0)
+        ->and($parked->park_reason)->toContain('is dead')->toContain(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->toContain('redeliver')
+        ->and(Carbon::parse($parked->next_at)->greaterThan(Carbon::now()))->toBeTrue()
         ->and($dolibarr->creates)->toBe(0);
 
-    // The operator fixes the ledger and redelivers both deliveries.
-    $ledger->broken = false;
-    $operations = new DeliveryOperations();
-    $operations->redeliver((string) $delivery(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->id, 'operator', 'Ledger fixed.');
-    $operations->redeliver((string) $delivery($stack->subscriber->id())->id, 'operator', 'Ledger fixed.');
+    // The operator fixes the ledger and redelivers only its delivery; the order update wakes aDolibarr's.
+    $stack->ledger->broken = false;
+    (new DeliveryOperations())->redeliver((string) ($stack->delivery)(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->id, 'operator', 'Ledger fixed.');
+    $stack->worker->run();
+    $stack->worker->run();
 
-    foreach (range(1, 3) as $run) {
-        $worker->run();
-        Carbon::setTestNow(Carbon::now()->addHours(2));
-    }
+    expect(($stack->delivery)(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(($stack->delivery)($consumer)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($dolibarr->creates)->toBe(1)
+        ->and(DB::table('afina_delivery_actions')->where('delivery_id', $parked->id)->count())->toBe(0);
+});
 
-    expect($delivery(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::SUCCEEDED)
-        ->and($delivery($stack->subscriber->id())->status)->toBe(DeliveryStatus::SUCCEEDED)
+it('falls back to the recheck when the shop records the capture without an order event', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrLedgerStack($dolibarr);
+    $stack->ledger->publishes = false;
+    $consumer = $stack->subscriber->id();
+
+    (new OutboxPublisher($stack->registry, 'eu'))->publish(adolibarrCapture());
+    $stack->worker->run();
+    $stack->worker->run();
+
+    expect(($stack->delivery)($consumer)->status)->toBe(DeliveryStatus::PARKED)
+        ->and($dolibarr->creates)->toBe(0);
+
+    Carbon::setTestNow(Carbon::now()->addSeconds(61));
+    $stack->worker->run();
+
+    expect(($stack->delivery)($consumer)->status)->toBe(DeliveryStatus::SUCCEEDED)
         ->and($dolibarr->creates)->toBe(1);
 });
 
@@ -1821,4 +1869,263 @@ it('leaves the draft of an order that moved to a skipped status during the creat
     expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported', 'ref' => 'SO2612-0002'])
         ->and($dolibarr->creates)->toBe(1)
         ->and($dolibarr->validations)->toBe(1);
+});
+
+// ---------------------------------------------------------------- D14: parked waits, cancelled Dolibarr orders
+
+it('stops with DOLIBARR_ORDER_CANCELLED instead of validating a draft cancelled in Dolibarr, and exports once it is reopened', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    // The operator cancels the fresh draft in Dolibarr before the export validates it.
+    $dolibarr->onCreate = function () use ($dolibarr): mixed {
+        $dolibarr->onCreate = null;
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+        $dolibarr->cancelled = true;
+
+        return adolibarrReplay('order-export-create');
+    };
+    $capture = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    $error = adolibarrCaught(fn () => $stack->subscriber->handle($capture));
+
+    expect($error)->toBeInstanceOf(PermanentIntegrationException::class)
+        ->and($error->getMessage())->toStartWith('DOLIBARR_ORDER_CANCELLED:')
+        ->and($error->remedy)->toBe('aDolibarr::global.error_dolibarr_order_cancelled')
+        ->and($dolibarr->validations)->toBe(0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'created'])->not->toHaveKey('verified');
+    $dolibarr->http->assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/validate'));
+
+    // Reopened in Dolibarr (validated again), then redelivered: the binding was not made final.
+    $dolibarr->cancelled = false;
+    $dolibarr->validated = true;
+
+    expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported', 'ref' => 'SO2612-0002'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(0)
+        ->and($dolibarr->unexpected)->toBe([]);
+});
+
+it('also refuses a Dolibarr order cancelled while it was being validated', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $dolibarr->onValidate = function () use ($dolibarr): mixed {
+        $dolibarr->cancelled = true;
+
+        return null;
+    };
+
+    $error = adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
+
+    expect($error)->toBeInstanceOf(PermanentIntegrationException::class)
+        ->and($error->getMessage())->toStartWith('DOLIBARR_ORDER_CANCELLED:')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('created');
+});
+
+it('parks a cancellation that arrives while the export has not validated the draft yet, then cancels the validated order', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $cancel = null;
+    // The shop order is cancelled and refunded after the export read it again, while it validates.
+    $dolibarr->onValidate = function () use ($dolibarr, &$stack, &$cancel): mixed {
+        $dolibarr->onValidate = null;
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+        $cancel = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+
+        return null;
+    };
+
+    $export = $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+
+    expect($cancel->kind)->toBe('parked')
+        ->and($cancel->code)->toBe('AWAITING_ORDER_EXPORT')
+        ->and(array_map(fn ($s) => $s->key(), $cancel->wakeOn))->toBe(['adolibarr/order_export/' . ADOLIBARR_OCONN . ':live:1001', 'scommerce/order/1001'])
+        ->and($dolibarr->cancels)->toBe(0)
+        ->and($export->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported']);
+
+    $again = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+
+    expect($again->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'cancelled'])
+        ->and($dolibarr->cancels)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1)
+        ->and($dolibarr->unexpected)->toBe([])
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('cancelled');
+});
+
+it('keeps a parked cancellation free of attempts and pauses, and the redelivered export wakes it', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')));
+    $consumer = $stack->subscriber->id();
+    $delivery = fn (string $type) => DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
+        ->where('d.consumer_id', $consumer)->where('e.event_type', $type)->select('d.*')->first();
+    // Dolibarr refuses the validation until the operator fixes it: the export stops after the draft.
+    $dolibarr->onValidate = fn () => Factory::response('{"error":{"code":400,"message":"Bad request"}}', 400);
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $worker->run();
+
+    expect($delivery(PaymentCaptured::TYPE)->status)->toBe(DeliveryStatus::DEAD)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('created');
+
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrOrderUpdated());
+
+    foreach (range(1, 4) as $run) {
+        Carbon::setTestNow(Carbon::now()->addHours($run === 1 ? 0 : 7));
+        $worker->run();
+    }
+
+    $parked = $delivery('OrderUpdated');
+
+    expect($parked->status)->toBe(DeliveryStatus::PARKED)
+        // Not due on its own: only the export can make it run now.
+        ->and(Carbon::parse($parked->next_at)->greaterThan(Carbon::now()))->toBeTrue()
+        ->and($parked->park_code)->toBe('AWAITING_ORDER_EXPORT')
+        ->and((int) $parked->attempts)->toBe(0)
+        ->and(adolibarrPause($consumer)?->paused_at)->toBeNull()
+        ->and($dolibarr->cancels)->toBe(0);
+
+    // Fixed and redelivered: the export reads the order again, finds it cancelled and wakes the cancellation.
+    $dolibarr->onValidate = null;
+    (new DeliveryOperations())->redeliver((string) $delivery(PaymentCaptured::TYPE)->id, 'operator', 'Validation fixed.');
+    $worker->run();
+    $worker->run();
+
+    expect($delivery(PaymentCaptured::TYPE)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($delivery('OrderUpdated')->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(json_decode($delivery('OrderUpdated')->remote_receipt, true)['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'unchanged'])
+        ->and($dolibarr->validations)->toBe(0)
+        ->and($dolibarr->cancels)->toBe(0);
+});
+
+it('still refuses a cancellation for good when the draft is foreign or the export left it on purpose', function (Closure $arrange) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $arrange($dolibarr, $stack);
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+
+    $error = adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id())));
+
+    expect($error)->toBeInstanceOf(PermanentIntegrationException::class)
+        ->and($error->getMessage())->toStartWith('ORDER_CANCEL_BLOCKED:')
+        ->and($dolibarr->cancels)->toBe(0);
+})->with([
+    'foreign ref_ext on an unfinished export' => [function (AdolibarrFakeDolibarr $dolibarr, object $stack) {
+        $dolibarr->onValidate = fn () => Factory::response('{"error":{"code":400,"message":"Bad request"}}', 400);
+        adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
+        $dolibarr->tamper = fn (array $o) => ['ref_ext' => 'other:42'] + $o;
+    }],
+    'draft left for a skipped status' => [function (AdolibarrFakeDolibarr $dolibarr, object $stack) {
+        $dolibarr->onCreate = function () use ($dolibarr, $stack): mixed {
+            $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 3);
+            $dolibarr->onCreate = null;
+            $dolibarr->creates++;
+            $dolibarr->exists = true;
+
+            return adolibarrReplay('order-export-create');
+        };
+        $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+    }],
+    'draft without auto_validate' => [function (AdolibarrFakeDolibarr $dolibarr, object &$stack) {
+        $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['auto_validate' => false]]);
+        $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+    }],
+    'draft exported without auto_validate, the setting turned on since' => [function (AdolibarrFakeDolibarr $dolibarr, object $stack) {
+        $off = adolibarrOrderStack($dolibarr, ['sales_order' => ['auto_validate' => false]]);
+        $off->subscriber->handle(adolibarrView(adolibarrCapture(), $off->subscriber->id()));
+    }],
+]);
+
+/** Order 1001 whose draft the export left because the order moved to a skipped status during the create. */
+function adolibarrDraftLeftForStatus(AdolibarrFakeDolibarr $dolibarr, object $stack): void
+{
+    $dolibarr->onCreate = function () use ($dolibarr, $stack): mixed {
+        // Cancelled, the refund still pending: not a cancellation yet, but a skipped status.
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 3);
+        $dolibarr->onCreate = null;
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+
+        return adolibarrReplay('order-export-create');
+    };
+    $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+}
+
+it('checks the payment status again before validating a draft it left for a skipped status', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    adolibarrDraftLeftForStatus($dolibarr, $stack);
+    $capture = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+    // Out of the skipped status, but partly refunded meanwhile: no longer fully paid.
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 5);
+
+    expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toBe(['order_id' => '1001', 'state' => 'skipped', 'skipped' => 'awaiting_full_payment', 'dolibarr_order_id' => 2, 'ref' => '(PROV2)'])
+        ->and($dolibarr->validations)->toBe(0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'created', 'skipped' => 'awaiting_full_payment'])->not->toHaveKey('verified');
+    $dolibarr->http->assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/validate'));
+
+    $stack->shop->orders['1001'] = adolibarrOrder();
+
+    expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1);
+});
+
+it('clears a stored skip or conflict before validating, so a cancellation meanwhile parks instead of failing', function (Closure $arrange) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $arrange($dolibarr, $stack);
+    $stack->shop->orders['1001'] = adolibarrOrder();
+    $cancel = null;
+    // The shop order is cancelled and refunded while the resumed export validates the draft.
+    $dolibarr->onValidate = function () use ($dolibarr, $stack, &$cancel): mixed {
+        $dolibarr->onValidate = null;
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+
+        try {
+            $cancel = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+        } catch (Throwable $e) {
+            $cancel = $e;
+        }
+
+        return null;
+    };
+
+    $export = $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+
+    expect($cancel)->not->toBeInstanceOf(Throwable::class)
+        ->and($cancel->kind)->toBe('parked')
+        ->and($cancel->code)->toBe('AWAITING_ORDER_EXPORT')
+        ->and($export->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported'])
+        ->and($dolibarr->cancels)->toBe(0);
+
+    expect($stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()))->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'cancelled'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1)
+        ->and($dolibarr->cancels)->toBe(1)
+        ->and($dolibarr->unexpected)->toBe([]);
+})->with([
+    'draft left for a skipped status' => [fn (AdolibarrFakeDolibarr $dolibarr, object $stack) => adolibarrDraftLeftForStatus($dolibarr, $stack)],
+    'draft flagged as a conflict, adjusted since' => [function (AdolibarrFakeDolibarr $dolibarr, object $stack) {
+        $dolibarr->tamper = function (array $order): array {
+            $order['lines'][1]['qty'] = '3';
+
+            return $order;
+        };
+        adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
+        expect(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('conflict');
+        $dolibarr->tamper = null;
+    }],
+]);
+
+it('has an operator message for every park and new failure code', function () {
+    $lang = require adolibarrPath('lang/en/global.php');
+
+    foreach (['AWAITING_PAYMENT_RECORD', 'AWAITING_PAYMENT_RECORD_LEDGER_DEAD', 'AWAITING_ORDER_EXPORT', 'DOLIBARR_ORDER_CANCELLED'] as $code) {
+        expect($lang)->toHaveKey('error_' . strtolower($code));
+    }
 });

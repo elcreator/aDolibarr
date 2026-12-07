@@ -40,7 +40,8 @@ use Illuminate\Support\Facades\Schema;
  * Laravel MCP and eMCP, so permissions, limits and the shape of every answer run in the ordinary
  * test suite. Every method checks the manager's aFina permission itself and answers from an
  * allowlist: no API key, connection config, raw Dolibarr bodies, delivery error texts, receipts
- * or customer data. A failure is told by its code and the translated remedy.
+ * or customer data. A failure is told by its code and the translated remedy; only the reason of a
+ * parked delivery, which aDolibarr writes without customer data, is passed on as aFina shows it.
  */
 final class Operations
 {
@@ -216,8 +217,11 @@ final class Operations
         $connection = $this->connection($a);
         $scope = SyncScope::forConnection($connection, $this->config());
         $binding = $this->app->make(ExternalReferenceRepository::class)->find($scope->reference(OrderExporter::ENTITY, 'order', $orderId));
-        $deliveries = array_map(fn (object $row) => $this->deliveryView($row, $orderId), $this->orderDeliveries($connection, $orderId, 10));
-        $pause = $this->pause(ADolibarrSubscriber::consumerId($connection->id(), $connection->environment()));
+        $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
+        $rows = $this->orderDeliveries($connection, $orderId, 10);
+        $parks = $this->parks($rows, $consumer, $orderId);
+        $deliveries = array_map(fn (object $row) => $this->deliveryView($row, $orderId, $parks[(string) $row->id] ?? null), $rows);
+        $pause = $this->pause($consumer);
         $export = null;
         $remote = null;
 
@@ -582,12 +586,51 @@ final class Operations
         return array_slice($rows, 0, $limit);
     }
 
-    /** One delivery: status, error code, translated remedy and the mapping it waits for; never the error text. */
-    private function deliveryView(object $row, string $orderId): array
+    /**
+     * What aFina shows of the parked deliveries among these rows (code, reason, subjects, since, until,
+     * rechecks), by delivery id; also of one that went dead as PARKED_EXPIRED.
+     *
+     * @param list<object> $rows
+     * @return array<string, array<string, mixed>>
+     */
+    private function parks(array $rows, string $consumer, string $orderId): array
+    {
+        $parked = array_filter($rows, static fn (object $row) => $row->status === DeliveryStatus::PARKED || ($row->error_code ?? null) === 'PARKED_EXPIRED');
+
+        if ($parked === []) {
+            return [];
+        }
+
+        $parks = [];
+        $listed = (new AfinaOperations($this->app, $this->access, $this->gate))->deliveries(['consumer' => $consumer, 'order' => $orderId, 'limit' => AfinaOperations::PAGE_LIMIT]);
+
+        foreach ((array) ($listed['deliveries'] ?? []) as $delivery) {
+            if (is_array($delivery) && is_array($delivery['park'] ?? null)) {
+                $parks[(string) $delivery['id']] = $delivery['park'];
+            }
+        }
+
+        return $parks;
+    }
+
+    /**
+     * One delivery: status, error code, translated remedy and the mapping it waits for, and aFina's
+     * park of a parked one; never the error text.
+     *
+     * @param array<string, mixed>|null $park
+     */
+    private function deliveryView(object $row, string $orderId, ?array $park = null): array
     {
         $code = self::code($row);
         $failure = Remedy::fromRow($row->last_error, $row->remedy);
         $remedy = $failure['remedy'] !== '' ? Remedy::text($failure['remedy']) : (self::remedy($code) ?? '');
+
+        // One park code for both; the remedy tells a dead shop ledger delivery apart.
+        if ($row->status === DeliveryStatus::PARKED && $code === ADolibarrSubscriber::AWAITING_PAYMENT_RECORD
+            && ADolibarrSubscriber::shopLedgerStatus((string) $row->event_id) === DeliveryStatus::DEAD) {
+            $remedy = self::remedy('AWAITING_PAYMENT_RECORD_LEDGER_DEAD') ?? $remedy;
+        }
+
         $receipt = json_decode((string) $row->remote_receipt, true);
         $outcome = null;
 
@@ -612,7 +655,9 @@ final class Operations
             'mapping' => preg_match(self::MAPPING_KEY, $failure['error'], $m) === 1 ? ['domain' => $m[1], 'key' => $m[2]] : null,
             'remedy' => $remedy === '' || Remedy::isKey($remedy) ? null : $remedy,
             'outcome' => $outcome,
+            // For a parked delivery: its next check, sooner when an awaited event wakes it.
             'next_at' => in_array($row->status, DeliveryStatus::DUE, true) && $row->next_at !== null ? Carbon::parse($row->next_at)->utc()->format('Y-m-d\TH:i:s.v\Z') : null,
+            'park' => $park,
         ];
     }
 
@@ -652,10 +697,15 @@ final class Operations
             return 'exported';
         }
 
-        $latest = $deliveries[0] ?? null;
+        // A newer order change that is no cancellation says nothing about where the order stands.
+        $telling = array_values(array_filter($deliveries, static fn (array $d) => !($d['kind'] === 'cancel' && $d['status'] === DeliveryStatus::SUCCEEDED
+            && isset($d['outcome']['skipped']) && !isset($d['outcome']['state']))));
+        $latest = $telling[0] ?? $deliveries[0] ?? null;
 
         return match (true) {
             $latest === null => $export === null ? 'not_seen' : 'exporting',
+            // A park waits for the shop, not for Dolibarr, whether or not the consumer is paused.
+            $latest['status'] === DeliveryStatus::PARKED => $latest['error_code'] === ADolibarrSubscriber::AWAITING_PAYMENT_RECORD ? 'awaiting_payment_record' : 'parked',
             $paused && in_array($latest['status'], DeliveryStatus::DUE, true) => 'paused',
             in_array($latest['status'], [DeliveryStatus::DEAD, DeliveryStatus::RETRY], true) => $latest['status'] === DeliveryStatus::DEAD ? 'failed' : 'retrying',
             in_array($latest['status'], [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING], true) => 'pending',

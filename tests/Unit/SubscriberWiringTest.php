@@ -231,3 +231,14 @@ it('checks the status with a short single attempt before a timeout pauses the wi
     'Dolibarr answers' => [true, Elcreator\aFina\Delivery\RetryableIntegrationException::class],
     'Dolibarr is down' => [false, Elcreator\aFina\Delivery\ServiceUnavailableException::class],
 ]);
+
+it('hands the kernel Parking to the wired consumer, so an export wakes a cancellation parked on it', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $parking = new Elcreator\aFina\Delivery\Parking();
+    $this->app->instance(Elcreator\aFina\Delivery\Parking::class, $parking);
+
+    [$subscriber] = adolibarrWiredDelivery($this->app);
+
+    expect($subscriber)->toBeInstanceOf(ADolibarrSubscriber::class)
+        ->and((fn () => $this->parking)->call($subscriber))->toBe($parking);
+});

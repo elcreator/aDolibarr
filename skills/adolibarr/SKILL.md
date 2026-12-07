@@ -56,10 +56,17 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
      owner to bring Dolibarr back; nothing to map or retry. A `TIMEOUT` or
      `OPERATION_UNKNOWN` while Dolibarr still answers its status check is no pause:
      it is `retrying` or `failed` for that one order.
+   - `awaiting_payment_record`: the shop has not recorded the payment yet, so the
+     order does not look paid. Normal right after a payment: the delivery waits
+     without using up attempts and exports the order once the shop order is updated.
+     `deliveries[0].park` says since when, `next_at` the next check. If the remedy
+     says the shop ledger delivery is dead, the owner fixes its cause and redelivers
+     that delivery (aFina tools); the order update then wakes this one.
+   - `parked`: another wait for a known condition, such as a cancellation waiting
+     for the export (`AWAITING_ORDER_EXPORT`). Quote `deliveries[0].park.reason` and
+     the remedy; nothing to retry unless the remedy says so.
    - `retrying` or `failed`: read `deliveries[0]`: `error_code`, `mapping` and the
-     translated `remedy`. Quote the remedy to the owner. `retrying` with
-     `AWAITING_PAYMENT_RECORD` right after a payment is normal: the shop has not
-     recorded the payment yet, and the next attempt exports the order by itself.
+     translated `remedy`. Quote the remedy to the owner.
    - `conflict`: the Dolibarr order differs from the shop order (`export.conflict`:
      `lines`, `thirdparty`, `ref_ext`). The owner adjusts it in Dolibarr, then step 5.
    - `not_seen`: no payment of the order reached aDolibarr: it is unpaid, or
@@ -134,5 +141,6 @@ connections; the answer then lists them.
 | `afina.mapping_invalid` on `mapping.save` | No such Dolibarr id, or a ref or code typed instead (`suggested_value`) | Confirm the suggested id with the owner, save it |
 | `afina.mapping_unchecked` on `mapping.save` | The check failed; nothing saved. `reason` `unavailable`: Dolibarr down; `permission_denied`: key or API user rights | Retry once Dolibarr is back, or the owner fixes the API user's rights |
 | `adolibarr.status` `export.cancel_on_refund.enabled` false | `off_reason` says why (setting off, or the minimisation policy lacks status fields) | The owner changes the setting or adds `/status`, `/payment_status`, `/local_id`, `/source` to the policy |
+| Delivery `DOLIBARR_ORDER_CANCELLED` | The Dolibarr order was cancelled in Dolibarr before the export validated it | The owner reopens it in Dolibarr, then step 5; or the delivery is ignored if it should stay cancelled |
 | Delivery `ORDER_CANCEL_BLOCKED` / `ORDER_CANCEL_STOCK` | The shop order was cancelled and refunded, but the Dolibarr order is invoiced, shipped or moved stock | The owner cancels or credits it in Dolibarr, then the delivery is closed |
 | `afina.conflict` on `export.retry` | Nothing dead to retry | Read `delivery` in the answer; wait or fix first |
