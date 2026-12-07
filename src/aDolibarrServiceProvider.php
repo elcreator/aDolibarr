@@ -146,7 +146,7 @@ class aDolibarrServiceProvider extends ServiceProvider
         $health = (array) ($config['health'] ?? []);
         $liveness = new Liveness(
             static fn () => $app->make(DolibarrConnector::class)->client($connection, max(1, (int) ($health['liveness_timeout'] ?? 5))),
-            max(0, (int) ($health['liveness_ttl'] ?? 60)),
+            max(0, (int) ($health['liveness_ttl'] ?? 0)),
         );
 
         return new ADolibarrSubscriber($exporter, $scope, $settings, $liveness);

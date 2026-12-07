@@ -81,3 +81,19 @@ it('checks every time with a zero cache time', function () {
 
     expect($probe->checks)->toBe(2);
 });
+
+it('checks before every timeout by default, so an outage right after a good answer still pauses', function () {
+    $config = require __DIR__ . '/../../config/aDolibarr.php';
+    $down = false;
+    $probe = adolibarrLiveness(function () use (&$down) {
+        return $down ? throw new ConnectionException('cURL error 28: Operation timed out') : adolibarrReplay('status');
+    }, (int) $config['health']['liveness_ttl']);
+
+    expect($config['health']['liveness_ttl'])->toBe(0)
+        ->and($probe->liveness->alive())->toBeTrue();
+
+    $down = true;
+
+    expect($probe->liveness->alive())->toBeFalse()
+        ->and($probe->checks)->toBe(2);
+});

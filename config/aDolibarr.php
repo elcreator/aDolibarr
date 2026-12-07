@@ -32,8 +32,9 @@ return [
         // Before a timeout pauses the order export, GET /status with this timeout (seconds) checks
         // that Dolibarr is down; if it answers, only that order is retried.
         'liveness_timeout' => 5,
-        // How long a worker reuses that answer, in seconds.
-        'liveness_ttl' => 60,
+        // How long a worker reuses that answer, in seconds. 0 checks before every such timeout, so
+        // an outage never costs an attempt; raise it only to save requests.
+        'liveness_ttl' => 0,
     ],
 
     // Sales order export (EVO order -> Dolibarr order).

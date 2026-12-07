@@ -345,7 +345,7 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
     $exporter = new OrderExporter($client, $shop, new CustomerSync($client, $references, $runner, $scope, 'test-hmac-key'), $builder, $references, $runner, $scope, $settings);
 
     return (object) [
-        'subscriber' => new ADolibarrSubscriber($exporter, $scope, $settings, new Liveness(fn () => adolibarrClient($dolibarr->http, ['read_retries' => 0]))),
+        'subscriber' => new ADolibarrSubscriber($exporter, $scope, $settings, new Liveness(fn () => adolibarrClient($dolibarr->http, ['read_retries' => 0]), (int) ($config['health']['liveness_ttl'] ?? 0))),
         'builder' => $builder,
         'mappings' => $mappings,
         'shop' => $shop,
@@ -1415,10 +1415,10 @@ it('adopts by ref_ext the order whose create timed out while Dolibarr answered',
         ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
 });
 
-it('checks the status once for several timeouts of one subscriber, and again after the cache expires', function () {
+it('with a 60 s cache, checks the status once for several timeouts of one subscriber, and again after it expires', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $dolibarr->onLookup = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
-    $stack = adolibarrOrderStack($dolibarr);
+    $stack = adolibarrOrderStack($dolibarr, ['health' => ['liveness_ttl' => 60]]);
     $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
 
     foreach (range(1, 3) as $try) {

@@ -8,8 +8,8 @@ use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 
 /**
  * Whether Dolibarr answers at all: the `GET status` that "Test connection" and `adolibarr.status`
- * start with, sent once with a short timeout. The answer is reused for $ttlSeconds, so the
- * timed-out orders of one worker run check Dolibarr once instead of doubling its load.
+ * start with, sent once with a short timeout. With $ttlSeconds 0 (the default) every timeout gets
+ * a fresh check; a positive value reuses the answer that long to save requests.
  */
 final class Liveness
 {
@@ -17,7 +17,7 @@ final class Liveness
     private int $checkedAt = 0;
 
     /** @param \Closure(): DolibarrClient $client a client with a short timeout and no retries */
-    public function __construct(private \Closure $client, private int $ttlSeconds = 60)
+    public function __construct(private \Closure $client, private int $ttlSeconds = 0)
     {
     }
 
