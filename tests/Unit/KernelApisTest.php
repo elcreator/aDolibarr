@@ -10,6 +10,7 @@ use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Security\Permissions;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Support\Facades\DB;
 
 /** `afina_*` names in the PHP files under $dir that are not permission names, as "file: name". */
@@ -121,6 +122,24 @@ it('requeues on a saved mapping only the dead deliveries whose key matches exact
 
     expect($status[$upper])->toBe(DeliveryStatus::QUEUED)
         ->and($status[$lower])->toBe(DeliveryStatus::DEAD);
+});
+
+it('requeues on a saved mapping a dead delivery whose long key the kernel masks in its errors', function () {
+    // 36 letters and digits: SecretMask takes such a run for a secret.
+    $sku = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    $error = "UNMAPPED_PRODUCT: No Dolibarr product is linked to {$sku}. [product_sku:{$sku}]";
+    // As the delivery worker stores it, and a row stored without the mask.
+    $masked = adolibarrMcpDelivery(adolibarrMcpPublish('1001'), $this->consumer, ['status' => DeliveryStatus::DEAD, 'last_error' => SecretMask::redact($error)]);
+    $plain = adolibarrMcpDelivery(adolibarrMcpPublish('1002'), $this->consumer, ['status' => DeliveryStatus::DEAD, 'last_error' => $error]);
+    $other = adolibarrMcpDelivery(adolibarrMcpPublish('1003'), $this->consumer, ['status' => DeliveryStatus::DEAD, 'last_error' => 'UNMAPPED_PRODUCT: x [product_sku:B-2]']);
+
+    ADolibarrTool::operations()->mappingSave($this->args + ['domain' => 'product_sku', 'key' => $sku, 'value' => '17', 'reason' => 'x']);
+    $status = DB::table('afina_deliveries')->pluck('status', 'id');
+
+    expect(DB::table('afina_deliveries')->where('id', $masked)->value('last_error'))->not->toContain($sku)
+        ->and($status[$masked])->toBe(DeliveryStatus::QUEUED)
+        ->and($status[$plain])->toBe(DeliveryStatus::QUEUED)
+        ->and($status[$other])->toBe(DeliveryStatus::DEAD);
 });
 
 it('requeues every matching dead delivery on a saved mapping, past one page of the kernel list', function () {

@@ -24,6 +24,7 @@ use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Minimisation\Minimiser;
+use Elcreator\aFina\Security\SecretMask;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as Config;
 
@@ -395,23 +396,31 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             }
 
             $needle = $event->sourceKey === '*' ? "[{$event->domain}:" : "[{$event->domain}:{$event->sourceKey}]";
+            // The worker stores errors redacted and records are read redacted, so a key that looks like a secret
+            // (a long run of letters and digits) is found by its masked form; it may then requeue a delivery that
+            // failed on another masked key of the domain, which only runs it again.
+            $masked = SecretMask::redact($needle);
             $queries = self::queries();
-            $filter = new DeliveryFilter(consumerId: $this->id(), statuses: [DeliveryStatus::DEAD], errorContains: $needle);
             $ids = [];
 
-            // Every page first: a redelivery leaves the dead set and would shift the offsets.
-            for ($offset = 0; ; $offset += DeliveryQueries::MAX_LIMIT) {
-                $page = $queries->list($filter, DeliveryQueries::MAX_LIMIT, $offset);
+            // Rows stored without the mask hold the key itself.
+            foreach (array_unique([$masked, $needle]) as $text) {
+                $filter = new DeliveryFilter(consumerId: $this->id(), statuses: [DeliveryStatus::DEAD], errorContains: $text);
 
-                foreach ($page as $record) {
-                    // The database may match regardless of case; a mapping key does not.
-                    if (str_contains($record->error, $needle)) {
-                        $ids[] = $record->id;
+                // Every page first: a redelivery leaves the dead set and would shift the offsets.
+                for ($offset = 0; ; $offset += DeliveryQueries::MAX_LIMIT) {
+                    $page = $queries->list($filter, DeliveryQueries::MAX_LIMIT, $offset);
+
+                    foreach ($page as $record) {
+                        // The database may match regardless of case; a mapping key does not.
+                        if (str_contains($record->error, $masked)) {
+                            $ids[$record->id] = $record->id;
+                        }
                     }
-                }
 
-                if (count($page) < DeliveryQueries::MAX_LIMIT) {
-                    break;
+                    if (count($page) < DeliveryQueries::MAX_LIMIT) {
+                        break;
+                    }
                 }
             }
 
