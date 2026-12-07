@@ -113,6 +113,7 @@ final class OrderExporter
 
         $id = (int) $binding->externalId;
         $meta = (array) $binding->metadata;
+        $stopped = isset($meta['skipped']) || ($meta['state'] ?? '') !== 'created';
         // A flagged conflict is read back again: once the operator adjusted the order, it clears; so does a skip.
         unset($meta['conflict'], $meta['skipped']);
 
@@ -121,6 +122,11 @@ final class OrderExporter
         $this->refuseCancelled($id, $remote);
 
         if ($this->settings->autoValidate && (int) ($remote['statut'] ?? 0) === 0) {
+            if ($stopped) {
+                // Stored first: a cancellation reads the binding and must wait for this export, not take the draft as left.
+                $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'created'] + $meta));
+            }
+
             $stop = $this->recheck($orderId, $local, $id, $meta, (string) ($remote['ref'] ?? ''));
 
             if ($stop !== null) {
@@ -299,7 +305,8 @@ final class OrderExporter
     /**
      * Reads the shop order again right before validation: another worker may have handled its
      * cancellation while the draft was being created, when there was no binding to cancel yet.
-     * A cancelled and refunded order marks the binding cancelled; a skipped status leaves the draft.
+     * A cancelled and refunded order marks the binding cancelled; a skipped status or an order no
+     * longer fully paid leaves the draft, also one retained earlier that skipped the first checks.
      *
      * @param array<string, mixed> $meta
      * @return array<string, mixed>|null the receipt when the draft is not validated
@@ -317,6 +324,7 @@ final class OrderExporter
         $skip = match (true) {
             $order->deleted => 'order_deleted',
             in_array($order->status, $this->settings->skipStatuses, true) => 'order_status',
+            $this->settings->paidStatuses !== [] && !in_array($order->paymentStatus, $this->settings->paidStatuses, true) => self::AWAITING_FULL_PAYMENT,
             default => null,
         };
 

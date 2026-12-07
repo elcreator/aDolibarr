@@ -2040,6 +2040,88 @@ it('still refuses a cancellation for good when the draft is foreign or the expor
     }],
 ]);
 
+/** Order 1001 whose draft the export left because the order moved to a skipped status during the create. */
+function adolibarrDraftLeftForStatus(AdolibarrFakeDolibarr $dolibarr, object $stack): void
+{
+    $dolibarr->onCreate = function () use ($dolibarr, $stack): mixed {
+        // Cancelled, the refund still pending: not a cancellation yet, but a skipped status.
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 3);
+        $dolibarr->onCreate = null;
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+
+        return adolibarrReplay('order-export-create');
+    };
+    $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+}
+
+it('checks the payment status again before validating a draft it left for a skipped status', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    adolibarrDraftLeftForStatus($dolibarr, $stack);
+    $capture = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+    // Out of the skipped status, but partly refunded meanwhile: no longer fully paid.
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 5);
+
+    expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toBe(['order_id' => '1001', 'state' => 'skipped', 'skipped' => 'awaiting_full_payment', 'dolibarr_order_id' => 2, 'ref' => '(PROV2)'])
+        ->and($dolibarr->validations)->toBe(0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'created', 'skipped' => 'awaiting_full_payment'])->not->toHaveKey('verified');
+    $dolibarr->http->assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/validate'));
+
+    $stack->shop->orders['1001'] = adolibarrOrder();
+
+    expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1);
+});
+
+it('clears a stored skip or conflict before validating, so a cancellation meanwhile parks instead of failing', function (Closure $arrange) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $arrange($dolibarr, $stack);
+    $stack->shop->orders['1001'] = adolibarrOrder();
+    $cancel = null;
+    // The shop order is cancelled and refunded while the resumed export validates the draft.
+    $dolibarr->onValidate = function () use ($dolibarr, $stack, &$cancel): mixed {
+        $dolibarr->onValidate = null;
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+
+        try {
+            $cancel = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+        } catch (Throwable $e) {
+            $cancel = $e;
+        }
+
+        return null;
+    };
+
+    $export = $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+
+    expect($cancel)->not->toBeInstanceOf(Throwable::class)
+        ->and($cancel->kind)->toBe('parked')
+        ->and($cancel->code)->toBe('AWAITING_ORDER_EXPORT')
+        ->and($export->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported'])
+        ->and($dolibarr->cancels)->toBe(0);
+
+    expect($stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()))->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'cancelled'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1)
+        ->and($dolibarr->cancels)->toBe(1)
+        ->and($dolibarr->unexpected)->toBe([]);
+})->with([
+    'draft left for a skipped status' => [fn (AdolibarrFakeDolibarr $dolibarr, object $stack) => adolibarrDraftLeftForStatus($dolibarr, $stack)],
+    'draft flagged as a conflict, adjusted since' => [function (AdolibarrFakeDolibarr $dolibarr, object $stack) {
+        $dolibarr->tamper = function (array $order): array {
+            $order['lines'][1]['qty'] = '3';
+
+            return $order;
+        };
+        adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
+        expect(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('conflict');
+        $dolibarr->tamper = null;
+    }],
+]);
+
 it('has an operator message for every park and new failure code', function () {
     $lang = require adolibarrPath('lang/en/global.php');
 

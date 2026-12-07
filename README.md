@@ -176,9 +176,11 @@ An export also reads the shop order again right before it validates the Dolibarr
 order may have been cancelled while the draft was being created. If it is now cancelled and fully
 refunded, the draft is not validated and the export is marked cancelled (receipt outcome
 `cancelled_before_validation`); delete the draft in Dolibarr if it is not needed. If it is now
-deleted or in one of `sales_order.skip_statuses`, the draft stays unvalidated (receipt `skipped:
-order_status` or `order_deleted`). Once the order is no longer skipped, its next capture or a
-redelivery validates it.
+deleted, in one of `sales_order.skip_statuses` or no longer in `sales_order.paid_statuses`, the
+draft stays unvalidated (receipt `skipped: order_status`, `order_deleted` or
+`awaiting_full_payment`). Once the order is no longer skipped, its next capture or a redelivery
+validates it; such a resumed export clears the skip before validating, so a cancellation meanwhile
+waits for it.
 
 Dolibarr's REST API has no cancel call, so the status is written with `PUT orders/{id}` and read
 back (`ORDER_CANCEL_FAILED` if Dolibarr did not keep it). This skips Dolibarr's `ORDER_CANCEL`
