@@ -29,6 +29,7 @@ use Elcreator\aFina\Delivery\DeliveryWorker;
 use Elcreator\aFina\Delivery\Heartbeat;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Delivery\ServiceUnavailableException;
 use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Money;
@@ -47,6 +48,7 @@ use Elcreator\aFina\Outbox\EventStore;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Illuminate\Config\Repository;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
@@ -70,6 +72,9 @@ final class AdolibarrFakeDolibarr
     public ?Closure $tamper = null;
     public ?Closure $onCreate = null;
     public ?Closure $onLookup = null;
+    /** @var (Closure(string): mixed)|null answers every request while Dolibarr is down */
+    public ?Closure $outage = null;
+    public int $requests = 0;
     public Factory $http;
 
     public function __construct()
@@ -81,6 +86,11 @@ final class AdolibarrFakeDolibarr
     {
         $path = substr((string) parse_url($r->url(), PHP_URL_PATH), strlen('/api/index.php/'));
         $route = $r->method() . ' ' . $path;
+        $this->requests++;
+
+        if ($this->outage !== null) {
+            return ($this->outage)($route);
+        }
 
         return match (true) {
             $route === 'GET products/ref/DEMO-SKU-1' => adolibarrReplay('product-by-ref'),
@@ -645,7 +655,8 @@ it('maps export failures to retryable and permanent delivery errors', function (
 
     $e = adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
 
-    expect($e)->toBeInstanceOf($class)
+    // The exact class: a service outage is a subclass of the plain retryable exception.
+    expect($e::class)->toBe($class)
         ->and($e->getMessage())->toStartWith($code . ':');
 })->with([
     'unmapped payment method' => [fn ($s) => $s->mappings->put(new MappingChange('payment_method', 'card', null, ADOLIBARR_OCONN, 'live', expectedRevision: 1, tombstone: true)), RetryableIntegrationException::class, 'UNMAPPED_PAYMENT_METHOD'],
@@ -654,6 +665,14 @@ it('maps export failures to retryable and permanent delivery errors', function (
     'order missing in the shop' => [fn ($s) => $s->shop->orders = [], PermanentIntegrationException::class, 'NOT_FOUND'],
     'Dolibarr rejects the order' => [fn ($s, $d) => $d->onCreate = fn () => adolibarrReplay('order-create-missing-socid'), PermanentIntegrationException::class, 'VALIDATION'],
     'Dolibarr fails during the create' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500), RetryableIntegrationException::class, 'OPERATION_UNKNOWN'],
+    'Dolibarr cannot be reached' => [fn ($s, $d) => $d->outage = fn () => throw new ConnectionException('cURL error 7: connection refused'), ServiceUnavailableException::class, 'CONNECTION_UNREACHABLE'],
+    'Dolibarr does not answer in time' => [fn ($s, $d) => $d->outage = fn () => throw new ConnectionException('cURL error 28: Operation timed out'), ServiceUnavailableException::class, 'TIMEOUT'],
+    'a proxy answers 502' => [fn ($s, $d) => $d->outage = fn () => Factory::response('<html>Bad gateway</html>', 502), ServiceUnavailableException::class, 'SERVER_ERROR'],
+    'the create times out' => [fn ($s, $d) => $d->onCreate = fn () => throw new ConnectionException('cURL error 28: Operation timed out'), ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
+    'the create meets a 503' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('', 503), ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
+    'rate limited with Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429, ['Retry-After' => '30']), ServiceUnavailableException::class, 'RATE_LIMITED'],
+    'rate limited without Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429), RetryableIntegrationException::class, 'RATE_LIMITED'],
+    'unparseable read-back' => [fn ($s, $d) => $d->tamper = fn (array $o) => array_diff_key($o, ['lines' => 1]), RetryableIntegrationException::class, 'INVALID_RESPONSE'],
 ]);
 
 it('waits for an unresolved create, then exports with the current data instead of dying on IDEMPOTENCY_MISMATCH', function () {
@@ -1164,4 +1183,119 @@ it('retries an unpaid-looking order while the shop has not recorded the same cap
 
     expect($worker->run()->succeeded)->toBe(1)
         ->and($dolibarr->creates)->toBe(1);
+});
+
+/** A worker whose pause probes Dolibarr every 300 s, as aFina's default. */
+function adolibarrOutageWorker(SubscriptionRegistry $registry, Repository $config, int $attempts): DeliveryWorker
+{
+    return adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')), $attempts);
+}
+
+function adolibarrPause(string $consumer): ?object
+{
+    return DB::table('afina_consumer_pauses')->where('consumer_id', $consumer)->first();
+}
+
+it('pauses the consumer while Dolibarr is down without using up attempts, probes it, and exports once it is back', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->outage = fn () => throw new ConnectionException('cURL error 7: connection refused');
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $worker = adolibarrOutageWorker($registry, $config, 2);
+    $consumer = $stack->subscriber->id();
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $worker->run();
+
+    $delivery = DB::table('afina_deliveries')->where('consumer_id', $consumer)->first();
+    expect($delivery->status)->toBe(DeliveryStatus::RETRY)
+        ->and((int) $delivery->attempts)->toBe(0)
+        ->and($delivery->error_code)->toBe('CONNECTION_UNREACHABLE')
+        ->and($delivery->last_error)->toContain('ServiceUnavailableException')
+        ->and(adolibarrPause($consumer)->paused_at)->not->toBeNull();
+
+    // Paused: no worker calls Dolibarr until the probe is due.
+    $calls = $dolibarr->requests;
+    Carbon::setTestNow(Carbon::now()->addSeconds(120));
+    $worker->run();
+    expect($dolibarr->requests)->toBe($calls);
+
+    // More probes than the attempt budget: still waiting, never dead.
+    foreach (range(1, 4) as $probe) {
+        Carbon::setTestNow(Carbon::now()->addSeconds(301));
+        $worker->run();
+
+        expect($dolibarr->requests)->toBeGreaterThan($calls)
+            ->and(DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('status'))->toBe(DeliveryStatus::RETRY)
+            ->and((int) DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('attempts'))->toBe(0);
+        $calls = $dolibarr->requests;
+    }
+
+    // Dolibarr is back: the next probe exports the order and lifts the pause.
+    $dolibarr->outage = null;
+    Carbon::setTestNow(Carbon::now()->addSeconds(301));
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and(DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('status'))->toBe(DeliveryStatus::SUCCEEDED)
+        ->and(adolibarrPause($consumer)->paused_at)->toBeNull()
+        ->and($dolibarr->creates)->toBe(1)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
+});
+
+it('waits for Dolibarr when the create is cut off and its proof meets the outage, then finds the order by ref_ext', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    // The POST reaches Dolibarr and stores the order, but the answer is lost in the outage.
+    $dolibarr->onCreate = function () use ($dolibarr) {
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+
+        throw new ConnectionException('cURL error 28: Operation timed out');
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $worker = adolibarrOutageWorker($registry, $config, 2);
+    $consumer = $stack->subscriber->id();
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $worker->run();
+    expect(DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('error_code'))->toBe('OPERATION_UNKNOWN')
+        ->and(adolibarrPause($consumer)->paused_at)->not->toBeNull();
+
+    // Only the ref_ext check is down at the probe: the order cannot be proven, the delivery keeps waiting.
+    $dolibarr->onLookup = fn () => Factory::response('', 503);
+    Carbon::setTestNow(Carbon::now()->addSeconds(301));
+    $worker->run();
+    expect((int) DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('attempts'))->toBe(0)
+        ->and(adolibarrPause($consumer)->paused_at)->not->toBeNull();
+
+    $dolibarr->onLookup = null;
+    Carbon::setTestNow(Carbon::now()->addSeconds(301));
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and($dolibarr->creates)->toBe(1)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated')
+        ->and(adolibarrPause($consumer)->paused_at)->toBeNull();
+});
+
+it('keeps errors of one order as plain retries that use attempts and never pause the consumer', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->sku2Linked = false;
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $worker = adolibarrOutageWorker($registry, $config, 5);
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $worker->run();
+
+    $delivery = DB::table('afina_deliveries')->where('consumer_id', $stack->subscriber->id())->first();
+    $pause = adolibarrPause($stack->subscriber->id());
+    expect($delivery->error_code)->toBe('UNMAPPED_PRODUCT')
+        ->and((int) $delivery->attempts)->toBe(1)
+        ->and($pause === null || $pause->paused_at === null)->toBeTrue();
 });

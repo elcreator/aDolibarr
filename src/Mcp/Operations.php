@@ -104,6 +104,7 @@ final class Operations
             'consumer' => [
                 'id' => $consumer,
                 'registered' => in_array($consumer, $this->app->make(SubscriptionRegistry::class)->consumers(), true),
+                'pause' => $this->pause($consumer),
                 'deliveries' => $deliveries,
             ],
             'export' => [
@@ -223,6 +224,7 @@ final class Operations
         $scope = SyncScope::forConnection($connection, $this->config());
         $binding = $this->app->make(ExternalReferenceRepository::class)->find($scope->reference(OrderExporter::ENTITY, 'order', $orderId));
         $deliveries = array_map(fn (object $row) => $this->deliveryView($row, $orderId), $this->orderDeliveries($connection, $orderId, 10));
+        $pause = $this->pause(ADolibarrSubscriber::consumerId($connection->id(), $connection->environment()));
         $export = null;
         $remote = null;
 
@@ -245,7 +247,9 @@ final class Operations
         return [
             'order' => $orderId,
             'connection_id' => $connection->id(),
-            'state' => self::summary($export, $deliveries),
+            'state' => self::summary($export, $deliveries, $pause['paused']),
+            // While paused, the next probe decides when the export runs, not the delivery's own next_at.
+            'pause' => $pause['paused'] ? $pause : null,
             'export' => $export,
             'dolibarr' => $remote,
             'deliveries' => $deliveries,
@@ -590,8 +594,29 @@ final class Operations
         ];
     }
 
+    /**
+     * Pause state of the consumer: paused while aFina found Dolibarr down, with the reason code,
+     * since when, the next probe and the waits in a row. No error text.
+     *
+     * @return array{paused: bool, reason: string|null, paused_at: string|null, next_probe_at: string|null, waits: int}
+     */
+    private function pause(string $consumer): array
+    {
+        $row = Schema::hasTable('afina_consumer_pauses') ? DB::table('afina_consumer_pauses')->where('consumer_id', $consumer)->first() : null;
+        $paused = $row !== null && $row->paused_at !== null;
+        $time = static fn (mixed $value): ?string => $value === null || $value === '' ? null : Carbon::parse($value)->utc()->format('Y-m-d\TH:i:s.v\Z');
+
+        return [
+            'paused' => $paused,
+            'reason' => $paused && $row->reason !== null ? (string) $row->reason : null,
+            'paused_at' => $paused ? $time($row->paused_at) : null,
+            'next_probe_at' => $paused ? $time($row->probe_at) : null,
+            'waits' => (int) ($row->waits ?? 0),
+        ];
+    }
+
     /** @param list<array<string, mixed>> $deliveries newest first */
-    private static function summary(?array $export, array $deliveries): string
+    private static function summary(?array $export, array $deliveries, bool $paused = false): string
     {
         if ($export !== null && $export['state'] === 'conflict') {
             return 'conflict';
@@ -605,6 +630,7 @@ final class Operations
 
         return match (true) {
             $latest === null => $export === null ? 'not_seen' : 'exporting',
+            $paused && in_array($latest['status'], DeliveryStatus::DUE, true) => 'paused',
             in_array($latest['status'], [DeliveryStatus::DEAD, DeliveryStatus::RETRY], true) => $latest['status'] === DeliveryStatus::DEAD ? 'failed' : 'retrying',
             in_array($latest['status'], [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING], true) => 'pending',
             ($latest['outcome']['skipped'] ?? null) === OrderExporter::AWAITING_FULL_PAYMENT => OrderExporter::AWAITING_FULL_PAYMENT,

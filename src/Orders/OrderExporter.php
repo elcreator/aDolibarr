@@ -160,6 +160,7 @@ final class OrderExporter
     private function create(string $orderId, DolibarrOrderDraft $draft): array
     {
         $failure = null;
+        $outage = null;
         $request = new OperationRequest(
             idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/create/{$orderId}",
             class: OperationClass::NORMAL_WRITE,
@@ -173,7 +174,7 @@ final class OrderExporter
             recovery: RecoveryStrategy::QUERY,
         );
 
-        $result = $this->run($request, function () use ($draft, &$failure): array {
+        $result = $this->run($request, function () use ($draft, &$failure, &$outage): array {
             // Adopt before creating: the order may exist from an attempt whose outcome was lost.
             try {
                 $existing = $this->findByRefExt($draft->refExt());
@@ -190,24 +191,27 @@ final class OrderExporter
             try {
                 return ['id' => (int) $this->client->request('POST', 'orders', [], $draft->body())->data, 'statut' => 0, 'adopted' => false];
             } catch (DolibarrException $e) {
-                throw $this->classify($e, $failure);
+                throw $this->classify($e, $failure, $outage);
             }
-        }, function () use ($draft): Recovery {
+        }, function () use ($draft, &$outage): Recovery {
             try {
                 $found = $this->findByRefExt($draft->refExt());
             } catch (\Throwable $e) {
+                $outage = self::outage($e) ?? $outage;
+
                 return Recovery::inconclusive($e->getMessage());
             }
 
             return $found === null ? Recovery::absent() : Recovery::found($found + ['adopted' => false]);
         });
 
-        return $this->settle($result, $failure, 'The order creation') + ['statut' => 0, 'adopted' => false];
+        return $this->settle($result, $failure, $outage, 'The order creation') + ['statut' => 0, 'adopted' => false];
     }
 
     private function validate(string $orderId, int $id, int $warehouseId): void
     {
         $failure = null;
+        $outage = null;
         $body = ['idwarehouse' => $warehouseId, 'notrigger' => 0];
         $request = new OperationRequest(
             idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/validate/{$orderId}",
@@ -220,20 +224,22 @@ final class OrderExporter
             recovery: RecoveryStrategy::QUERY,
         );
 
-        $result = $this->run($request, function () use ($id, $body, &$failure): array {
+        $result = $this->run($request, function () use ($id, $body, &$failure, &$outage): array {
             try {
                 $this->client->request('POST', "orders/{$id}/validate", [], $body);
             } catch (DolibarrException $e) {
                 if ($e->errorCode !== 'NOT_MODIFIED') { // already validated
-                    throw $this->classify($e, $failure);
+                    throw $this->classify($e, $failure, $outage);
                 }
             }
 
             return ['id' => $id];
-        }, function () use ($id): Recovery {
+        }, function () use ($id, &$outage): Recovery {
             try {
                 $status = (int) ($this->client->get("orders/{$id}")->data['statut'] ?? -1);
             } catch (\Throwable $e) {
+                $outage = self::outage($e) ?? $outage;
+
                 return Recovery::inconclusive($e->getMessage());
             }
 
@@ -244,7 +250,7 @@ final class OrderExporter
             };
         });
 
-        $this->settle($result, $failure, 'The order validation');
+        $this->settle($result, $failure, $outage, 'The order validation');
     }
 
     /**
@@ -315,9 +321,10 @@ final class OrderExporter
      * Maps a failed write to what the runner records. A definite refusal is recorded as
      * not sent, so the step runs again once the operator fixed the cause; its code
      * (kept in $failure) decides whether the delivery retries or waits for the operator.
-     * Anything else may have reached Dolibarr and is left unknown for the ref_ext lookup.
+     * Anything else may have reached Dolibarr and is left unknown for the ref_ext lookup;
+     * if it was an outage, $outage keeps it so the delivery waits for the service.
      */
-    private function classify(DolibarrException $e, ?DolibarrException &$failure): \Throwable
+    private function classify(DolibarrException $e, ?DolibarrException &$failure, ?DolibarrException &$outage): \Throwable
     {
         if (in_array($e->errorCode, ['RATE_LIMITED', 'VALIDATION', 'AUTH_INVALID', 'PERMISSION_DENIED', 'MODULE_DISABLED', 'NOT_FOUND'], true)) {
             $failure = $e;
@@ -325,7 +332,15 @@ final class OrderExporter
             return new OperationNotSentException($e->getMessage(), 0, $e);
         }
 
+        $outage = self::outage($e) ?? $outage;
+
         return $e;
+    }
+
+    /** The Dolibarr outage behind a failed call, or null when Dolibarr answered. */
+    private static function outage(\Throwable $e): ?DolibarrException
+    {
+        return $e instanceof DolibarrException && $e->serviceDown() ? $e : null;
     }
 
     private function run(OperationRequest $request, callable $effect, callable $recover): OperationResult
@@ -338,18 +353,18 @@ final class OrderExporter
     }
 
     /** @return array<string, mixed> */
-    private function settle(OperationResult $result, ?DolibarrException $failure, string $what): array
+    private function settle(OperationResult $result, ?DolibarrException $failure, ?DolibarrException $outage, string $what): array
     {
         if ($result->succeeded()) {
             return (array) $result->result;
         }
 
         if ($failure !== null && $result->state === OperationState::PENDING) {
-            throw new SyncFailure($failure->errorCode, $failure->getMessage(), in_array($failure->errorCode, self::RETRYABLE, true));
+            throw SyncFailure::fromDolibarr($failure, in_array($failure->errorCode, self::RETRYABLE, true));
         }
 
         if ($result->needsRecovery() || $result->retryable()) {
-            throw new SyncFailure('OPERATION_UNKNOWN', "{$what} has no confirmed outcome yet.", true);
+            throw SyncFailure::unknown($what, $outage);
         }
 
         throw new SyncFailure('OPERATION_FAILED', "{$what} was rejected: " . ($result->error ?? 'no detail'));

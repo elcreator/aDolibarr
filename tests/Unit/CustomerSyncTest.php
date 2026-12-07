@@ -253,3 +253,38 @@ it('needs a key for guest identifiers', function () {
     expect(fn () => new CustomerSync(adolibarrClient(adolibarrCustomerHttp()), new ExternalReferenceRepository(), new DatabaseOperationRunner(60), new SyncScope('c'), ''))
         ->toThrow(InvalidArgumentException::class);
 });
+
+it('marks an unknown creation cut off by an outage as Dolibarr being down, a bare 500 not', function (Closure $create, Closure $refExt, bool $down) {
+    $http = adolibarrCustomerHttp(['create' => $create, 'ref_ext' => $refExt]);
+    $sync = adolibarrCustomerSync($http);
+
+    $e = adolibarrCaught(fn () => $sync->resolve(adolibarrRegistered()));
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe('OPERATION_UNKNOWN')
+        ->and($e->retryable)->toBeTrue()
+        ->and($e->serviceDown)->toBe($down);
+
+    // The next attempt proves the creation by ref_ext; an outage during that check keeps it down.
+    $again = adolibarrCaught(fn () => $sync->resolve(adolibarrRegistered()));
+    expect($again->errorCode)->toBe('OPERATION_UNKNOWN')
+        ->and($again->serviceDown)->toBe($down)
+        ->and(adolibarrWrites($http))->toBeLessThanOrEqual(1); // a POST that threw is not recorded
+})->with([
+    'timeout on the create' => [fn () => throw new Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out'),
+        fn () => throw new Illuminate\Http\Client\ConnectionException('cURL error 7: connection refused'), true],
+    'gateway down on the create' => [fn () => Factory::response('<html>Bad gateway</html>', 502),
+        fn () => Factory::response('', 503, ['Retry-After' => '120']), true],
+    'bare 500 on the create' => [fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500),
+        fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500), false],
+]);
+
+it('keeps an unreachable Dolibarr on the create as a retryable outage that was not sent', function () {
+    $http = adolibarrCustomerHttp(['create' => fn () => throw new Illuminate\Http\Client\ConnectionException('cURL error 7: connection refused')]);
+
+    $e = adolibarrCaught(fn () => adolibarrCustomerSync($http)->resolve(adolibarrRegistered()));
+
+    expect($e->errorCode)->toBe('CONNECTION_UNREACHABLE')
+        ->and($e->retryable)->toBeTrue()
+        ->and($e->serviceDown)->toBeTrue()
+        ->and(DB::table('afina_operations')->where('idempotency_key', 'like', '%/thirdparty/create/%')->value('state'))->toBe('pending');
+});

@@ -154,9 +154,10 @@ final class CustomerSync
         );
 
         $failure = null;
+        $outage = null;
         $result = $this->runner->run(
             $request,
-            function (OperationContext $context) use ($body, &$failure): array {
+            function (OperationContext $context) use ($body, &$failure, &$outage): array {
                 try {
                     return ['id' => (int) $this->client->request('POST', 'thirdparties', [], $body)->data];
                 } catch (DolibarrException $e) {
@@ -167,10 +168,14 @@ final class CustomerSync
                         throw new OperationNotSentException($e->getMessage(), 0, $e);
                     }
 
+                    $outage = $e->serviceDown() ? $e : $outage;
+
                     throw $e; // outcome unknown: the runner records it for recovery
                 }
             },
-            fn (OperationContext $context): Recovery => $this->recover($refExt),
+            function (OperationContext $context) use ($refExt, &$outage): Recovery {
+                return $this->recover($refExt, $outage);
+            },
         );
 
         if ($result->succeeded() && isset($result->result['id'])) {
@@ -178,23 +183,25 @@ final class CustomerSync
         }
 
         if ($failure !== null && $result->state === OperationState::PENDING) {
-            throw new SyncFailure($failure->errorCode, $failure->getMessage(), in_array($failure->errorCode, ['CONNECTION_UNREACHABLE', 'RATE_LIMITED'], true));
+            throw SyncFailure::fromDolibarr($failure, in_array($failure->errorCode, ['CONNECTION_UNREACHABLE', 'RATE_LIMITED'], true));
         }
 
         if ($result->needsRecovery() || $result->retryable()) {
-            throw new SyncFailure('OPERATION_UNKNOWN', 'The thirdparty creation has no confirmed outcome yet.', true);
+            throw SyncFailure::unknown('The thirdparty creation', $outage);
         }
 
         throw new SyncFailure('OPERATION_FAILED', 'Dolibarr rejected the thirdparty creation.');
     }
 
-    /** Asks Dolibarr whether the thirdparty with this natural key exists. */
-    private function recover(string $refExt): Recovery
+    /** Asks Dolibarr whether the thirdparty with this natural key exists; $outage keeps an outage met on the way. */
+    private function recover(string $refExt, ?DolibarrException &$outage): Recovery
     {
         try {
             $rows = $this->client->get('thirdparties', ['sqlfilters' => Sqlfilter::criterion('t.ref_ext', '=', $refExt), 'limit' => 2])->data;
         } catch (DolibarrException $e) {
             if ($e->errorCode !== 'NOT_FOUND') {
+                $outage = $e->serviceDown() ? $e : $outage;
+
                 return Recovery::inconclusive($e->errorCode);
             }
             $rows = [];

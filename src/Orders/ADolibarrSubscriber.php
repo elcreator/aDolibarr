@@ -11,6 +11,7 @@ use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Delivery\ServiceUnavailableException;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
@@ -130,9 +131,10 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             try {
                 $exports[] = $this->exporter()->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
             } catch (SyncFailure $e) {
-                throw self::integrationError($e->errorCode, $e->getMessage(), $e->retryable, $e->messageKey(), $e->mappingKey, $e);
+                throw self::integrationError($e->errorCode, $e->getMessage(), $e->retryable, $e->messageKey(), $e->mappingKey, $e, $e->serviceDown, $e->retryAfter);
             } catch (DolibarrException $e) {
-                throw self::integrationError($e->errorCode, $e->getMessage(), in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e);
+                throw self::integrationError($e->errorCode, $e->getMessage(), in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e,
+                    $e->serviceDown(), $e->retryAfter);
             }
         }
 
@@ -183,13 +185,20 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         });
     }
 
-    /** `CODE: message [domain:key]`: the code leads, the mapping key lets a saved mapping find the item. */
-    private static function integrationError(string $code, string $message, bool $retryable, string $messageKey, ?string $mappingKey, \Throwable $previous): \RuntimeException
+    /**
+     * `CODE: message [domain:key]`: the code leads, the mapping key lets a saved mapping find the item.
+     * Dolibarr being down pauses the consumer (aFina probes until it is back) instead of spending
+     * attempts; errors of this one event stay plain retryable, so they never stop the consumer.
+     */
+    private static function integrationError(string $code, string $message, bool $retryable, string $messageKey, ?string $mappingKey, \Throwable $previous,
+        bool $serviceDown = false, ?int $retryAfter = null): \RuntimeException
     {
         $text = "{$code}: {$message}" . ($mappingKey !== null ? " [{$mappingKey}]" : '');
 
-        return $retryable
-            ? new RetryableIntegrationException($text, null, $previous)
-            : new PermanentIntegrationException($text, $messageKey, $previous);
+        return match (true) {
+            $serviceDown => new ServiceUnavailableException($text, $retryAfter, $previous),
+            $retryable => new RetryableIntegrationException($text, $retryAfter, $previous),
+            default => new PermanentIntegrationException($text, $messageKey, $previous),
+        };
     }
 }
