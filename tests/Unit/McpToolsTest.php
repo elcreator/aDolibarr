@@ -130,7 +130,7 @@ it('reports the connection, a live Dolibarr check with the access per domain, th
         ->and($status['data']['dolibarr']['access']['product']['status'])->toBe('ok')
         ->and($status['data']['consumer'])->toBe(['id' => $this->consumer, 'registered' => true,
             'pause' => ['paused' => false, 'reason' => null, 'paused_at' => null, 'next_probe_at' => null, 'waits' => 0],
-            'deliveries' => ['queued' => 0, 'running' => 0, 'retry' => 2, 'dead' => 3, 'succeeded' => 0]])
+            'deliveries' => ['queued' => 0, 'running' => 0, 'retry' => 2, 'parked' => 0, 'succeeded' => 0, 'dead' => 3, 'ignored' => 0, 'cancelled' => 0]])
         ->and($status['data']['export'])->toMatchArray(['paid_statuses' => [3], 'auto_validate' => true, 'tax_mode' => 'mapping', 'currency' => 'EUR'])
         ->and($status['data']['export']['cancel_on_refund'])->toBe(['enabled' => true, 'off_reason' => null, 'cancel_statuses' => [9], 'refunded_statuses' => [6]])
         ->and($status['json'])->not->toContain(ADOLIBARR_MCP_MARKER);

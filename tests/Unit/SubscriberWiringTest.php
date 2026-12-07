@@ -242,3 +242,58 @@ it('hands the kernel Parking to the wired consumer, so an export wakes a cancell
     expect($subscriber)->toBeInstanceOf(ADolibarrSubscriber::class)
         ->and((fn () => $this->parking)->call($subscriber))->toBe($parking);
 });
+
+/** The order source the wired consumer's exporter was built with. */
+function adolibarrWiredOrderSource(Container $app): object
+{
+    $app->instance(Elcreator\aFina\Operations\OperationRunner::class, new Elcreator\aFina\Operations\DatabaseOperationRunner(60));
+    $app->instance(Illuminate\Http\Client\Factory::class, adolibarrHttp([]));
+    [$subscriber] = adolibarrWiredDelivery($app);
+    $exporter = (fn () => $this->exporter())->call($subscriber);
+
+    return (fn () => $this->orders)->call($exporter);
+}
+
+it('takes the bound order provider over the bare sCommerce adapter of an older aFina', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $shop = new AdolibarrFakeShop();
+    $adapter = 0;
+    $this->app->instance(Elcreator\aFina\Commerce\OrderProviderInterface::class, $shop);
+    $this->app->bind('Elcreator\aFina\SCommerce\SCommerceAdapter', function () use (&$adapter) {
+        $adapter++;
+
+        return new AdolibarrFakeShop();
+    });
+
+    expect(adolibarrWiredOrderSource($this->app))->toBe($shop)
+        ->and($adapter)->toBe(0);
+});
+
+it('falls back to the bare sCommerce adapter when an older aFina binds no order provider', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $shop = new AdolibarrFakeShop();
+    $this->app->instance('Elcreator\aFina\SCommerce\SCommerceAdapter', $shop);
+
+    expect(adolibarrWiredOrderSource($this->app))->toBe($shop);
+});
+
+it('does not build the kernel Minimiser while it subscribes, so every policy is in before the worker reads them', function () {
+    $ids = [adolibarrConnect($this->connections, 'acme'), adolibarrConnect($this->connections, 'beta')];
+    // As aFina binds them.
+    $this->app->singleton(Elcreator\aFina\Minimisation\Minimiser::class, fn ($app) => Elcreator\aFina\Minimisation\Minimiser::fromConfig(
+        (array) $app['config']->get('cms.settings.aFina.minimisation', [])));
+    $this->app->singleton(Elcreator\aFina\Delivery\DeliveryQueries::class, fn ($app) => new Elcreator\aFina\Delivery\DeliveryQueries(
+        $app->make(Elcreator\aFina\Minimisation\Minimiser::class)));
+
+    adolibarrRegistry($this->app);
+    $minimiser = $this->app->resolved(Elcreator\aFina\Minimisation\Minimiser::class);
+
+    expect($minimiser)->toBeFalse();
+
+    foreach ($ids as $id) {
+        $view = $this->app->make(Elcreator\aFina\Minimisation\Minimiser::class)
+            ->project(Elcreator\aFina\Events\EventRecord::forEvent(adolibarrCapture(), 1, 'eu', 1), "adolibarr/{$id}/live/orders.v1")->event;
+
+        expect($view->payload)->toHaveKey('allocations');
+    }
+});

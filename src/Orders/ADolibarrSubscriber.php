@@ -6,8 +6,10 @@ use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
 use Elcreator\aFina\Delivery\Parking;
@@ -22,8 +24,8 @@ use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
 use Elcreator\aFina\Minimisation\Minimiser;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository as Config;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Consumer of one Dolibarr connection and environment: a qualifying PaymentCaptured
@@ -116,16 +118,36 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
      */
     public function register(SubscriptionRegistry $registry, Config $config): void
     {
-        // The whole map is written: consumer ids contain dots, which config keys would split.
-        $recipients = (array) $config->get('cms.settings.aFina.minimisation.recipients', []);
+        $minimisation = (array) $config->get('cms.settings.aFina.minimisation', []);
+        $policy = self::minimisationFor($minimisation, $this->id());
 
-        if (!isset($recipients[$this->id()])) {
-            $recipients[$this->id()] = self::MINIMISATION;
-            $config->set('cms.settings.aFina.minimisation.recipients', $recipients);
+        if ($policy !== $minimisation) {
+            // The whole map is written: consumer ids contain dots, which config keys would split.
+            $config->set('cms.settings.aFina.minimisation.recipients', $policy['recipients']);
         }
 
         $this->policyCarriesStatuses = self::policyCarriesStatuses((array) $config->get('cms.settings.aFina.minimisation', []), $this->id());
         $registry->register($this, $this->scope->connectionId, $this->scope->environment);
+    }
+
+    /**
+     * The minimisation config with this consumer's policy in it: the operator's for the id if configured, else
+     * MINIMISATION, which register() installs.
+     *
+     * @param array<string, mixed> $minimisation `cms.settings.aFina.minimisation`
+     * @return array<string, mixed>
+     */
+    public static function minimisationFor(array $minimisation, string $consumerId): array
+    {
+        $recipients = (array) ($minimisation['recipients'] ?? []);
+
+        if (isset($recipients[$consumerId])) {
+            return $minimisation;
+        }
+
+        $recipients[$consumerId] = self::MINIMISATION;
+
+        return ['recipients' => $recipients] + $minimisation;
     }
 
     public function handle(IntegrationEvent $event): DeliveryOutcome
@@ -210,12 +232,14 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         }
 
         $orders = implode(', ', array_unique(array_map(static fn (array $export) => (string) $export['order_id'], $awaiting)));
-        $reason = $ledger === DeliveryStatus::DEAD
+        $dead = $ledger === DeliveryStatus::DEAD;
+        $reason = $dead
             ? "The shop ledger delivery of this payment of order {$orders} is dead, so the shop has not recorded the payment; fix it and redeliver it (consumer "
                 . self::SHOP_LEDGER_CONSUMER . '). The order update that records the payment wakes this delivery.'
             : "The shop has not recorded this payment of order {$orders} yet; the order update that records it wakes this delivery.";
 
-        return DeliveryOutcome::park(self::AWAITING_PAYMENT_RECORD, $reason, $wakeOn);
+        return DeliveryOutcome::park(self::AWAITING_PAYMENT_RECORD, $reason, $wakeOn,
+            remedy: $dead ? 'aDolibarr::global.error_awaiting_payment_record_ledger_dead' : 'aDolibarr::global.error_awaiting_payment_record');
     }
 
     /**
@@ -254,7 +278,8 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         // The export wakes it when it finishes; a newer change of the order wakes it too.
         return DeliveryOutcome::park(self::AWAITING_ORDER_EXPORT,
             "The export of order {$orderId} to Dolibarr has not finished, so its cancellation waits for it; if the export delivery is dead, fix it and redeliver it.",
-            [$this->exportSubject($orderId), ['source' => $event->source, 'entity_type' => $event->source_entity_type, 'entity_id' => $event->source_entity_id]]);
+            [$this->exportSubject($orderId), ['source' => $event->source, 'entity_type' => $event->source_entity_type, 'entity_id' => $event->source_entity_id]],
+            remedy: 'aDolibarr::global.error_awaiting_order_export');
     }
 
     /** The wake subject of the export of an order on this connection and environment. */
@@ -337,15 +362,23 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
      * The status of the shop ledger delivery of this event while it has not recorded it, else null.
      * A dead one has not recorded it either: it counts until the operator redelivers it.
      */
-    public static function shopLedgerStatus(string $eventId): ?string
+    public static function shopLedgerStatus(string $eventId, ?DeliveryQueries $queries = null): ?string
     {
-        $status = DB::table('afina_deliveries')
-            ->where('event_id', $eventId)
-            ->where('consumer_id', self::SHOP_LEDGER_CONSUMER)
-            ->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::PARKED, DeliveryStatus::DEAD])
-            ->value('status');
+        $status = ($queries ?? self::queries())->statusOf(self::SHOP_LEDGER_CONSUMER, $eventId);
 
-        return $status === null ? null : (string) $status;
+        return in_array($status, [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::PARKED, DeliveryStatus::DEAD], true)
+            ? $status : null;
+    }
+
+    /**
+     * The kernel's delivery reads, resolved on use: resolving them while consumers register would build the kernel
+     * Minimiser before every policy is installed. Neither caller reads a payload.
+     */
+    private static function queries(): DeliveryQueries
+    {
+        $app = Container::getInstance();
+
+        return $app->bound(DeliveryQueries::class) ? $app->make(DeliveryQueries::class) : new DeliveryQueries();
     }
 
     /**
@@ -362,15 +395,28 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             }
 
             $needle = $event->sourceKey === '*' ? "[{$event->domain}:" : "[{$event->domain}:{$event->sourceKey}]";
-            $dead = DB::table('afina_deliveries')
-                ->where('consumer_id', $this->id())
-                ->where('status', DeliveryStatus::DEAD)
-                ->get(['id', 'last_error']);
+            $queries = self::queries();
+            $filter = new DeliveryFilter(consumerId: $this->id(), statuses: [DeliveryStatus::DEAD], errorContains: $needle);
+            $ids = [];
 
-            foreach ($dead as $row) {
-                if (str_contains((string) $row->last_error, $needle)) {
-                    $operations->redeliver((string) $row->id, self::SOURCE, "Mapping {$event->domain}:{$event->sourceKey} saved.");
+            // Every page first: a redelivery leaves the dead set and would shift the offsets.
+            for ($offset = 0; ; $offset += DeliveryQueries::MAX_LIMIT) {
+                $page = $queries->list($filter, DeliveryQueries::MAX_LIMIT, $offset);
+
+                foreach ($page as $record) {
+                    // The database may match regardless of case; a mapping key does not.
+                    if (str_contains($record->error, $needle)) {
+                        $ids[] = $record->id;
+                    }
                 }
+
+                if (count($page) < DeliveryQueries::MAX_LIMIT) {
+                    break;
+                }
+            }
+
+            foreach ($ids as $id) {
+                $operations->redeliver($id, self::SOURCE, "Mapping {$event->domain}:{$event->sourceKey} saved.");
             }
         });
     }
