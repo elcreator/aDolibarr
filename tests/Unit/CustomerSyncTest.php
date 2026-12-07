@@ -171,8 +171,10 @@ it('does not adopt a thirdparty that is linked to another customer', function ()
 it('refuses a customer without any identity', function () {
     $sync = adolibarrCustomerSync(adolibarrCustomerHttp());
 
-    expect(fn () => $sync->resolve(new CustomerSnapshot('scommerce', null, null, 'Nobody', 'a@example.test', '')))
-        ->toThrow(fn (SyncFailure $e) => $e->errorCode === 'CUSTOMER_IDENTITY_MISSING');
+    $e = adolibarrCaught(fn () => $sync->resolve(new CustomerSnapshot('scommerce', null, null, 'Nobody', 'a@example.test', '')));
+
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe('CUSTOMER_IDENTITY_MISSING');
 });
 
 it('recovers an unknown creation by the natural key instead of creating twice', function () {
@@ -182,7 +184,10 @@ it('recovers an unknown creation by the natural key instead of creating twice', 
     ]);
     $sync = adolibarrCustomerSync($http);
 
-    expect(fn () => $sync->resolve(adolibarrRegistered()))->toThrow(fn (SyncFailure $e) => $e->retryable);
+    $e = adolibarrCaught(fn () => $sync->resolve(adolibarrRegistered()));
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe('OPERATION_UNKNOWN')
+        ->and($e->retryable)->toBeTrue();
     // The retry asks Dolibarr by `ref_ext` and finds the thirdparty the first attempt created.
     expect($sync->resolve(adolibarrRegistered()))->toBe(4)
         ->and(adolibarrWrites($http))->toBe(1);
@@ -204,11 +209,44 @@ it('keeps an unrecoverable unknown creation retryable', function () {
     expect(DB::table('afina_external_refs')->count())->toBe(0);
 });
 
-it('fails for good when Dolibarr rejects the thirdparty', function () {
-    $http = adolibarrCustomerHttp(['create' => fn () => Factory::response('{"error":{"code":400,"message":"bad"}}', 400)]);
+it('reports a Dolibarr refusal with its code and runs the step again once it is fixed', function (int $status, string $code) {
+    $dolibarr = (object) ['refuses' => true];
+    $http = adolibarrCustomerHttp(['create' => fn () => $dolibarr->refuses
+        ? Factory::response('{"error":{"code":' . $status . ',"message":"refused"}}', $status)
+        : adolibarrReplay('thirdparty-create')]);
+    $sync = adolibarrCustomerSync($http);
 
-    expect(fn () => adolibarrCustomerSync($http)->resolve(adolibarrRegistered()))
-        ->toThrow(fn (SyncFailure $e) => $e->errorCode === 'OPERATION_FAILED' && !$e->retryable);
+    $e = adolibarrCaught(fn () => $sync->resolve(adolibarrRegistered()));
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe($code)
+        ->and($e->retryable)->toBeFalse()
+        ->and(DB::table('afina_operations')->where('idempotency_key', 'like', '%/thirdparty/create/%')->value('state'))->toBe('pending');
+
+    // The operator fixed the key, the rights or the data: the same step goes through.
+    $dolibarr->refuses = false;
+
+    expect($sync->resolve(adolibarrRegistered()))->toBe(4)
+        ->and(adolibarrWrites($http))->toBe(2)
+        ->and(DB::table('afina_external_refs')->count())->toBe(1);
+})->with([
+    'bad request' => [400, 'VALIDATION'],
+    'bad key' => [401, 'AUTH_INVALID'],
+    'no rights' => [403, 'PERMISSION_DENIED'],
+]);
+
+it('keeps the create key when the contact data changed after an unknown creation', function () {
+    $http = adolibarrCustomerHttp([
+        'create' => fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500),
+        'ref_ext' => fn () => adolibarrReplay('thirdparties-by-ref-ext'),
+    ]);
+    $sync = adolibarrCustomerSync($http);
+
+    expect(fn () => $sync->resolve(adolibarrRegistered()))->toThrow(SyncFailure::class);
+
+    $renamed = new CustomerSnapshot('scommerce', '77', null, 'Renamed Customer', 'renamed.demo@example.test', '');
+
+    expect($sync->resolve($renamed))->toBe(4)
+        ->and(adolibarrWrites($http))->toBe(1);
 });
 
 it('needs a key for guest identifiers', function () {

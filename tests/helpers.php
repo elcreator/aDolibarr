@@ -104,3 +104,15 @@ function adolibarrRemoveTree(string $path): void
 
     @rmdir($path);
 }
+
+/** The throwable $call ends with; fails the test when it returns. */
+function adolibarrCaught(callable $call): Throwable
+{
+    try {
+        $call();
+    } catch (Throwable $e) {
+        return $e;
+    }
+
+    throw new RuntimeException('Expected an exception, none was thrown.');
+}

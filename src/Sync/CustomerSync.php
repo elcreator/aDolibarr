@@ -9,7 +9,7 @@ use Elcreator\aFina\Commerce\CustomerSnapshot;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
-use Elcreator\aFina\Operations\OperationRejectedException;
+use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\OperationRequest;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\Recovery;
@@ -145,7 +145,7 @@ final class CustomerSync
         $request = new OperationRequest(
             idempotencyKey: "adolibarr/{$this->scope->connectionId}/thirdparty/create/{$key}",
             class: OperationClass::NORMAL_WRITE,
-            body: $body,
+            body: ['ref_ext' => $refExt], // the contact data may change between attempts
             scope: self::SCOPE,
             connectionId: $this->scope->connectionId,
             environment: $this->scope->environment,
@@ -153,17 +153,21 @@ final class CustomerSync
             recovery: RecoveryStrategy::QUERY,
         );
 
+        $failure = null;
         $result = $this->runner->run(
             $request,
-            function (OperationContext $context) use ($body): array {
+            function (OperationContext $context) use ($body, &$failure): array {
                 try {
                     return ['id' => (int) $this->client->request('POST', 'thirdparties', [], $body)->data];
                 } catch (DolibarrException $e) {
-                    throw match ($e->errorCode) {
-                        'CONNECTION_UNREACHABLE', 'RATE_LIMITED' => new OperationNotSentException($e->getMessage(), 0, $e),
-                        'VALIDATION', 'AUTH_INVALID', 'PERMISSION_DENIED' => new OperationRejectedException($e->getMessage(), 0, $e),
-                        default => $e, // outcome unknown: the runner records it for recovery
-                    };
+                    // A definite refusal stays pending, so the step runs again once the operator fixed the cause.
+                    if (in_array($e->errorCode, ['CONNECTION_UNREACHABLE', 'RATE_LIMITED', 'VALIDATION', 'AUTH_INVALID', 'PERMISSION_DENIED'], true)) {
+                        $failure = $e;
+
+                        throw new OperationNotSentException($e->getMessage(), 0, $e);
+                    }
+
+                    throw $e; // outcome unknown: the runner records it for recovery
                 }
             },
             fn (OperationContext $context): Recovery => $this->recover($refExt),
@@ -171,6 +175,10 @@ final class CustomerSync
 
         if ($result->succeeded() && isset($result->result['id'])) {
             return (int) $result->result['id'];
+        }
+
+        if ($failure !== null && $result->state === OperationState::PENDING) {
+            throw new SyncFailure($failure->errorCode, $failure->getMessage(), in_array($failure->errorCode, ['CONNECTION_UNREACHABLE', 'RATE_LIMITED'], true));
         }
 
         if ($result->needsRecovery() || $result->retryable()) {

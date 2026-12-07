@@ -9,6 +9,14 @@
 return [
     'enable' => (bool) env('ADOLIBARR_ENABLE', true),
 
+    // Shop identifier inside Dolibarr `ref_ext` values; a connection may override it with its own `site`.
+    'site' => 'default',
+
+    'identity' => [
+        // Key of the guest customer `ref_ext` HMAC. Empty derives one from the connection id.
+        'hmac_key' => (string) env('ADOLIBARR_HMAC_KEY', ''),
+    ],
+
     // Defaults for a connection's settings; a connection may override each one.
     'client' => [
         'api_path' => '/api/index.php',
