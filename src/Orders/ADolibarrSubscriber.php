@@ -44,7 +44,7 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
     public const SHOP_LEDGER_CONSUMER = 'afina/scommerce/ledger.v1';
 
     /** Mapping domains whose failure items a saved mapping can unblock. */
-    private const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
+    public const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
         OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::WAREHOUSE];
 
     private ?OrderExporter $built = null;
@@ -64,7 +64,12 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
 
     public function id(): string
     {
-        return self::SOURCE . '/' . $this->scope->connectionId . '/' . $this->scope->environment . '/orders.' . self::VERSION;
+        return self::consumerId($this->scope->connectionId, $this->scope->environment);
+    }
+
+    public static function consumerId(string $connectionId, string $environment): string
+    {
+        return self::SOURCE . '/' . $connectionId . '/' . $environment . '/orders.' . self::VERSION;
     }
 
     public function eventTypes(): array

@@ -133,6 +133,29 @@ cause is fixed: the delivery fails and is redelivered. An order that changes, or
 while the create is unresolved waits for that attempt, then Dolibarr is asked by `ref_ext` and the
 current order is exported or adopted and verified.
 
+## MCP tools
+
+With eMCP (`evolution-cms/emcp`) installed, aDolibarr offers `adolibarr.*` tools to AI agents on
+aFina's eMCP server (`cms.settings.aFina.mcp.server`, `content` by default; `mcp.server` in the
+aDolibarr config overrides it, `mcp.enabled = false` turns them off). Without eMCP no MCP class is
+loaded. The tools act as the manager who owns the eMCP token and use the aFina permissions:
+
+| Tool | Kind | What it does |
+| --- | --- | --- |
+| `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's deliveries by status and the export settings |
+| `adolibarr.unmapped` | read, `afina_view` | Mappings the export waits for (products, gift cards, payment and shipping methods, taxes, warehouse) with counts, sample order ids and the lookup type |
+| `adolibarr.lookup` | read, `afina_view` | Up to 10 Dolibarr products, thirdparties, bank accounts, payment types, shipping methods or warehouses: id, ref and label |
+| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, conflict, failed, retrying, pending, `awaiting_full_payment` or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its deliveries |
+| `adolibarr.mapping.save` | write, `afina_manage` | Saves a mapping through aFina (revision check, audit); dead deliveries that failed on that key are redelivered |
+| `adolibarr.export.retry` | write, `afina_manage` | Redelivers the order's latest dead delivery; anything else is answered as it is |
+
+Writes need eMCP write tools enabled, the `mcp:write` scope and a `reason`, kept in the audit
+trail. A connection argument is needed only with several Dolibarr connections. Answers never
+contain the API key, connection settings, Dolibarr response bodies, delivery error texts or
+customer data: a thirdparty created from a shop customer, or a private person, is listed without
+its name. Failures are told by their code and the translated remedy. The agent skill is in
+`skills/adolibarr/SKILL.md`.
+
 ## Tests
 
 ```

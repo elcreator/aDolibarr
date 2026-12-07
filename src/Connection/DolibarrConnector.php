@@ -3,6 +3,7 @@
 namespace Elcreator\aDolibarr\Connection;
 
 use Elcreator\aDolibarr\aDolibarrServiceProvider;
+use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -66,13 +67,24 @@ final class DolibarrConnector implements ConnectorInterface
         }
 
         $config = $connection->config();
-        $env = (string) ($config['api_key_env'] ?? '');
-        // An env-declared key is read at call time and never stored.
-        $apiKey = $env !== '' ? (string) getenv($env) : (string) ($this->connections->credentials($connection->id())['api_key'] ?? '');
         $domains = is_array($config['domains'] ?? null) ? array_values($config['domains']) : self::DOMAINS;
 
         return (new HealthCheck($this->http, $this->budgetSeconds))
-            ->run($config, $apiKey, $domains, $this->clientDefaults)
+            ->run($config, $this->apiKey($connection), $domains, $this->clientDefaults)
             ->toArray();
+    }
+
+    /** A client of the connection with its stored (or env-declared) API key. */
+    public function client(Connection $connection): DolibarrClient
+    {
+        return new DolibarrClient(ConnectionSettings::fromArray($connection->config(), $this->clientDefaults), $this->apiKey($connection), $this->http);
+    }
+
+    private function apiKey(Connection $connection): string
+    {
+        $env = (string) ($connection->config()['api_key_env'] ?? '');
+
+        // An env-declared key is read at call time and never stored.
+        return $env !== '' ? (string) getenv($env) : (string) ($this->connections->credentials($connection->id())['api_key'] ?? '');
     }
 }

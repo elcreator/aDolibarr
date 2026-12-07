@@ -47,9 +47,20 @@ final class AdolibarrTestCore
         return self::$config[$key] ?? $default;
     }
 
+    /** The manager eMCP would run a tool call as; 0 is nobody. */
+    public static int $loginUserId = 0;
+
+    /** @var list<string> permissions of that manager's session */
+    public static array $permissions = [];
+
     public function getLoginUserID(string $context = ''): int
     {
-        return 0;
+        return self::$loginUserId;
+    }
+
+    public function hasPermission($pm, $context = ''): int
+    {
+        return (int) in_array($pm, self::$permissions, true);
     }
 }
 
