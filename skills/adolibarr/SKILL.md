@@ -131,4 +131,8 @@ connections; the answer then lists them.
 | One order `failed` with `TIMEOUT` or `OPERATION_UNKNOWN`, others export | Dolibarr is up but did not finish this order in time | The owner checks the order and the Dolibarr server load, then step 5; an order Dolibarr did store is adopted, not created twice |
 | `adolibarr.dolibarr_error` | Dolibarr refused the lookup (`dolibarr_code`) | Follow `remedy` |
 | `afina.conflict` on `mapping.save` | The mapping exists | Re-read `afina.mappings`, pass `expected_revision` |
+| `afina.mapping_invalid` on `mapping.save` | No such Dolibarr id, or a ref or code typed instead (`suggested_value`) | Confirm the suggested id with the owner, save it |
+| `afina.mapping_unchecked` on `mapping.save` | The check failed; nothing saved. `reason` `unavailable`: Dolibarr down; `permission_denied`: key or API user rights | Retry once Dolibarr is back, or the owner fixes the API user's rights |
+| `adolibarr.status` `export.cancel_on_refund.enabled` false | `off_reason` says why (setting off, or the minimisation policy lacks status fields) | The owner changes the setting or adds `/status`, `/payment_status`, `/local_id`, `/source` to the policy |
+| Delivery `ORDER_CANCEL_BLOCKED` / `ORDER_CANCEL_STOCK` | The shop order was cancelled and refunded, but the Dolibarr order is invoiced, shipped or moved stock | The owner cancels or credits it in Dolibarr, then the delivery is closed |
 | `afina.conflict` on `export.retry` | Nothing dead to retry | Read `delivery` in the answer; wait or fix first |

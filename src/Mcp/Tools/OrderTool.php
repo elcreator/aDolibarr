@@ -10,7 +10,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('adolibarr.order')]
-#[Description('Read-only. Where a shop order stands in Dolibarr: state (exported, conflict, failed, paused, retrying, pending, awaiting_full_payment, not_seen; paused: Dolibarr is down and pause.next_probe_at says when aFina tries again), the Dolibarr order id, ref and export state, the live Dolibarr status and totals, and the deliveries of its payments with error code, the mapping they wait for and the translated remedy. Use first when the owner says an order is not in Dolibarr.')]
+#[Description('Read-only. Where a shop order stands in Dolibarr: state (exported, cancelled, conflict, failed, paused, retrying, pending, awaiting_full_payment, not_seen; paused: Dolibarr is down and pause.next_probe_at says when aFina tries again), the Dolibarr order id, ref and export state, the live Dolibarr status and totals, and its deliveries, newest first (kind export: its payments; kind cancel: its cancelled-and-refunded order events, e.g. ORDER_CANCEL_BLOCKED), with error code, the mapping they wait for and the translated remedy. Use first when the owner says an order is not in Dolibarr.')]
 #[IsReadOnly]
 class OrderTool extends ADolibarrTool
 {

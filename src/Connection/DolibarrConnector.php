@@ -4,14 +4,19 @@ namespace Elcreator\aDolibarr\Connection;
 
 use Elcreator\aDolibarr\aDolibarrServiceProvider;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
+use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorInterface;
 use Elcreator\aFina\Connectors\ConnectorManifest;
+use Elcreator\aFina\Connectors\MappingCheck;
+use Elcreator\aFina\Connectors\MappingCheckFailed;
+use Elcreator\aFina\Connectors\MappingValueValidator;
 use Illuminate\Http\Client\Factory;
 
-final class DolibarrConnector implements ConnectorInterface
+final class DolibarrConnector implements ConnectorInterface, MappingValueValidator
 {
     public const ID = 'dolibarr';
     public const DOMAINS = ['customer', 'product', 'stock', 'sales_order', 'shipment'];
@@ -21,6 +26,7 @@ final class DolibarrConnector implements ConnectorInterface
         private Factory $http,
         private array $clientDefaults = [],
         private int $budgetSeconds = 5,
+        private int $checkTimeout = 5,
     ) {
     }
 
@@ -72,6 +78,24 @@ final class DolibarrConnector implements ConnectorInterface
         return (new HealthCheck($this->http, $this->budgetSeconds))
             ->run($config, $this->apiKey($connection), $domains, $this->clientDefaults)
             ->toArray();
+    }
+
+    /** aFina K28: the mapping value check of the manager form and the mapping tools. */
+    public function validateMapping(ConnectionInterface $connection, string $domain, string $siteValue, mixed $serviceValue): MappingCheck
+    {
+        if (!$connection instanceof Connection) {
+            $connection = $this->connections->get($connection->id());
+        }
+
+        try {
+            return (new MappingValueCheck(fn () => $this->client($connection, $this->checkTimeout)))->check($domain, $serviceValue);
+        } catch (DolibarrException $e) {
+            throw new MappingCheckFailed(match (true) {
+                $e->serviceDown() => MappingCheckFailed::UNAVAILABLE,
+                in_array($e->errorCode, ['AUTH_INVALID', 'PERMISSION_DENIED', 'MODULE_DISABLED'], true) => MappingCheckFailed::PERMISSION_DENIED,
+                default => MappingCheckFailed::FAILED,
+            }, $e->errorCode, $e);
+        }
     }
 
     /**

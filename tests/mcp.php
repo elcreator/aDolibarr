@@ -134,6 +134,20 @@ function adolibarrMcpDelivery(string $eventId, string $consumer, array $values =
     return (string) DB::table('afina_deliveries')->where('event_id', $eventId)->where('consumer_id', $consumer)->value('id');
 }
 
+/** aFina's OrderUpdated of a shop order with these source statuses; returns the event id. */
+function adolibarrMcpOrderUpdated(string $orderId, int $status, int $paymentStatus): string
+{
+    $registry = Container::getInstance()->make(SubscriptionRegistry::class);
+
+    return (new OutboxPublisher($registry, 'eu'))->publish(IntegrationEvent::fromArray([
+        'event_id' => IntegrationEvent::newId(), 'event_type' => 'OrderUpdated', 'schema_version' => 1, 'source' => 'scommerce',
+        'source_entity_type' => 'order', 'source_entity_id' => $orderId, 'occurred_at' => '2026-12-06T09:30:00.000Z', 'recorded_at' => '2026-12-06T09:30:00.000Z',
+        'correlation_id' => IntegrationEvent::newId(),
+        'payload' => ['source' => 'scommerce', 'local_id' => $orderId, 'environment' => 'live', 'status' => $status, 'payment_status' => $paymentStatus,
+            'contact' => ['email' => 'ann.' . ADOLIBARR_MCP_MARKER . '@example.test']],
+    ]))->record->event->event_id;
+}
+
 /** Dolibarr for the tools: recorded fixtures with the marker planted in every field a tool must not pass on. */
 final class AdolibarrMcpDolibarr
 {
@@ -168,6 +182,9 @@ final class AdolibarrMcpDolibarr
             'GET products' => self::json(array_map(static fn (int $i) => ['id' => (string) $i, 'ref' => "DEMO-SKU-{$i}", 'label' => "Demo product {$i}",
                 'description' => $m, 'note_private' => $m, 'price' => '10.00'], range(1, 12))),
             'GET products/1/stock' => adolibarrReplay('product-stock'),
+            'GET products/12', 'GET products/17' => self::json(['id' => substr($path, 9), 'ref' => 'DEMO-SKU-' . substr($path, 9), 'label' => 'Demo product', 'note_private' => $m]),
+            'GET products/ref/VASE-STONE' => self::json(['id' => '8', 'ref' => 'VASE-STONE', 'label' => 'Stone vase', 'note_private' => $m]),
+            'GET warehouses/1' => self::json(['id' => '1', 'ref' => 'WH-MAIN', 'label' => 'Main']),
             'GET bankaccounts' => self::json([['id' => '1', 'ref' => 'BANK1', 'label' => 'Main account', 'iban' => "SK31{$m}", 'number' => $m, 'bic' => 'TATRSKBX', 'owner_name' => $m]]),
             'GET warehouses' => adolibarrReplay('warehouses-list'),
             'GET setup/dictionary/payment_types' => adolibarrReplay('setup-payment-types'),

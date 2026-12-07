@@ -132,8 +132,17 @@ it('reports the connection, a live Dolibarr check with the access per domain, th
             'pause' => ['paused' => false, 'reason' => null, 'paused_at' => null, 'next_probe_at' => null, 'waits' => 0],
             'deliveries' => ['queued' => 0, 'running' => 0, 'retry' => 2, 'dead' => 3, 'succeeded' => 0]])
         ->and($status['data']['export'])->toMatchArray(['paid_statuses' => [3], 'auto_validate' => true, 'tax_mode' => 'mapping', 'currency' => 'EUR'])
+        ->and($status['data']['export']['cancel_on_refund'])->toBe(['enabled' => true, 'off_reason' => null, 'cancel_statuses' => [9], 'refunded_statuses' => [6]])
         ->and($status['json'])->not->toContain(ADOLIBARR_MCP_MARKER);
     $this->dolibarr->http->assertSent(fn (Request $r) => $r->header('DOLAPIKEY') === [ADOLIBARR_MCP_MARKER]);
+});
+
+it('says in the status that cancellation is off when the operator policy strips the order statuses', function () {
+    $this->app['config']->set('cms.settings.aFina.minimisation.recipients', [$this->consumer => ['mode' => 'allowlist',
+        'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment']]]);
+
+    expect(ADolibarrTool::operations()->status($this->args)['export']['cancel_on_refund'])
+        ->toMatchArray(['enabled' => false, 'off_reason' => 'cancellation off: minimisation policy lacks status fields']);
 });
 
 it('picks the only Dolibarr connection, and asks which one when there are several', function () {
@@ -242,6 +251,40 @@ it('tells where an order stands: exported, awaiting full payment, retrying on a 
         ->and(adolibarrMcpError('order', $this->args + ['order' => "1001' or 1"])->error)->toBe('invalid');
 });
 
+it('lists the cancel deliveries of an order next to its export ones, newest first, and retries only the export', function () {
+    $scope = SyncScope::forConnection($this->connection, []);
+    $this->app->make(ExternalReferenceRepository::class)->attach(new ReferenceBinding($scope->reference('sales_order', 'order', '1006'), '2',
+        ['ref_ext' => 'evo:default:order:1006', 'socid' => 4, 'state' => 'validated', 'ref' => 'SO2612-0002', 'verified' => true, 'adopted' => false, 'lines_hash' => 'x']));
+    $export = adolibarrMcpDelivery(adolibarrMcpPublish('1006'), $this->consumer, ['status' => DeliveryStatus::SUCCEEDED, 'completed_at' => Carbon::now(),
+        'updated_at' => Carbon::now()->subMinutes(10),
+        'remote_receipt' => json_encode(['exports' => [['order_id' => '1006', 'state' => 'validated', 'outcome' => 'exported', 'dolibarr_order_id' => 2, 'ref' => 'SO2612-0002']]])]);
+    $skipped = adolibarrMcpDelivery(adolibarrMcpOrderUpdated('1006', 9, 3), $this->consumer, ['status' => DeliveryStatus::SUCCEEDED, 'completed_at' => Carbon::now(),
+        'updated_at' => Carbon::now()->subMinutes(5), 'remote_receipt' => json_encode(['skipped' => 'not_cancelled'])]);
+    $blocked = adolibarrMcpDelivery(adolibarrMcpOrderUpdated('1006', 9, 6), $this->consumer, ['status' => DeliveryStatus::DEAD, 'error_code' => 'ORDER_CANCEL_STOCK',
+        'remedy' => 'aDolibarr::global.error_order_cancel_stock', 'completed_at' => Carbon::now(),
+        'last_error' => 'PermanentIntegrationException: ORDER_CANCEL_STOCK: Validating Dolibarr order SO2612-0002 moved stock ' . ADOLIBARR_MCP_MARKER]);
+    adolibarrMcpOrderUpdated('1007', 9, 6);
+
+    $order = ADolibarrTool::operations()->order($this->args + ['order' => '1006', 'remote' => false]);
+    $retry = adolibarrMcpError('exportRetry', $this->args + ['order' => '1006', 'reason' => 'x']);
+
+    expect(array_column($order['deliveries'], 'id'))->toBe([$blocked, $skipped, $export])
+        ->and(array_column($order['deliveries'], 'kind'))->toBe(['cancel', 'cancel', 'export'])
+        ->and($order['deliveries'][0])->toMatchArray(['status' => 'dead', 'error_code' => 'ORDER_CANCEL_STOCK', 'outcome' => null,
+            'remedy' => 'The shop order was cancelled and refunded, but validating its Dolibarr order moved stock. Use Cancel on the order in Dolibarr so the stock returns, then close this delivery.'])
+        ->and($order['deliveries'][1]['outcome'])->toBe(['skipped' => 'not_cancelled'])
+        ->and(json_encode($order))->not->toContain(ADOLIBARR_MCP_MARKER)
+        // export.retry stays with the export: the latest export delivery succeeded.
+        ->and($retry->error)->toBe('afina.conflict')
+        ->and($retry->extra['delivery']['id'])->toBe($export);
+
+    DB::table('afina_deliveries')->where('id', $blocked)->update(['status' => DeliveryStatus::SUCCEEDED, 'error_code' => null, 'remedy' => null, 'last_error' => null,
+        'remote_receipt' => json_encode(['cancel' => ['order_id' => '1006', 'state' => 'cancelled', 'outcome' => 'cancelled', 'dolibarr_order_id' => 2, 'ref' => 'SO2612-0002']])]);
+
+    expect(ADolibarrTool::operations()->order($this->args + ['order' => '1006', 'remote' => false])['deliveries'][0]['outcome'])
+        ->toBe(['state' => 'cancelled', 'outcome' => 'cancelled', 'dolibarr_order_id' => 2, 'ref' => 'SO2612-0002']);
+});
+
 it('saves a mapping through aFina and requeues only the dead deliveries of this connection that failed on that key', function () {
     $ids = adolibarrAdminFailures($this->consumer);
     $other = adolibarrMcpConnection('other-shop');
@@ -253,7 +296,7 @@ it('saves a mapping through aFina and requeues only the dead deliveries of this 
     $status = DB::table('afina_deliveries')->pluck('status', 'id');
 
     expect($saved['data'])->toBe(['connection_id' => $this->connection->id(),
-        'mapping' => ['domain' => 'product_sku', 'key' => 'A-1', 'source' => '', 'revision' => 1], 'requeued' => 1, 'still_dead' => 0])
+        'mapping' => ['domain' => 'product_sku', 'key' => 'A-1', 'source' => '', 'revision' => 1, 'normalized' => true], 'requeued' => 1, 'still_dead' => 0])
         ->and($status[$ids['sku']])->toBe(DeliveryStatus::QUEUED)
         ->and($status[$ids['other_sku']])->toBe(DeliveryStatus::DEAD)
         ->and($status[$ids['tax']])->toBe(DeliveryStatus::DEAD)
@@ -274,19 +317,19 @@ it('saves a mapping through aFina and requeues only the dead deliveries of this 
         ->and($tax['mapping']['key'])->toBe('SK-RED');
 });
 
-it('refuses mappings aDolibarr does not read and values that are not a Dolibarr id or a rate', function (array $args, string $field) {
+it('refuses mappings aDolibarr does not read and values that are not a Dolibarr id or a rate', function (array $args, string $field, string $error) {
     $e = adolibarrMcpError('mappingSave', $this->args + $args + ['key' => 'A-1', 'reason' => 'x']);
 
-    expect($e->error)->toBe('invalid')
+    expect($e->error)->toBe($error)
         ->and($e->extra['errors'])->toHaveKey($field)
         ->and(DB::table('afina_mappings')->count())->toBe(0);
 })->with([
-    'unknown domain' => [['domain' => 'account', 'value' => '701'], 'domain'],
-    'a product name' => [['domain' => 'product_sku', 'value' => 'Demo mug'], 'value'],
-    'id zero' => [['domain' => 'warehouse', 'value' => '0'], 'value'],
-    'rate above 100' => [['domain' => 'tax_rate', 'value' => '120'], 'value'],
-    'tax code with other keys' => [['domain' => 'tax_code', 'value' => '{"rate": 10, "api_key": "x"}', 'json' => true], 'value'],
-    'broken JSON' => [['domain' => 'payment_method', 'value' => '{"id":', 'json' => true], 'value'],
+    'unknown domain' => [['domain' => 'account', 'value' => '701'], 'domain', 'invalid'],
+    'a product name' => [['domain' => 'product_sku', 'value' => 'Demo mug'], 'value', 'afina.mapping_invalid'],
+    'id zero' => [['domain' => 'warehouse', 'value' => '0'], 'value', 'afina.mapping_invalid'],
+    'rate above 100' => [['domain' => 'tax_rate', 'value' => '120'], 'value', 'afina.mapping_invalid'],
+    'tax code with other keys' => [['domain' => 'tax_code', 'value' => '{"rate": 10, "api_key": "x"}', 'json' => true], 'value', 'afina.mapping_invalid'],
+    'broken JSON' => [['domain' => 'payment_method', 'value' => '{"id":', 'json' => true], 'value', 'invalid'],
 ]);
 
 it('refuses a mapping for a connection that is not Dolibarr', function () {

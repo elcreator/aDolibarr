@@ -61,4 +61,13 @@ return [
     'error_product_sku_missing' => 'The order line has no SKU.',
     'error_order_source_missing' => 'No order source is installed. Install or enable an order source such as sCommerce, then redeliver.',
     'error_version_unsupported' => 'Dolibarr :version is older than the supported 18.0.',
+    'error_order_cancel_blocked' => 'The shop order was cancelled and refunded, but its Dolibarr order is invoiced, shipped, closed, still a draft, or not created by this export. Cancel or credit it in Dolibarr, then close this delivery.',
+    'error_order_cancel_stock' => 'The shop order was cancelled and refunded, but validating its Dolibarr order moved stock. Use Cancel on the order in Dolibarr so the stock returns, then close this delivery.',
+    'error_order_cancel_failed' => 'Dolibarr did not keep the cancellation of the order. Cancel it in Dolibarr, then close this delivery.',
+
+    'mapping_id_required' => 'A :domain value is the Dolibarr id (adolibarr.lookup type :type), or JSON {"id": 12, ...}.',
+    'mapping_unknown_id' => 'Dolibarr has no :type with id :id. Find it with adolibarr.lookup (type :type).',
+    'mapping_ref_found' => 'Enter the numeric Dolibarr id, not the ref or code: :type :id has the ref or code :ref.',
+    'mapping_tax_rate' => 'A tax_rate value is a percent from 0 to 100, such as 20.',
+    'mapping_tax_code' => 'A tax_code value is a percent, or JSON {"rate": 10, "vat_src_code": "RED"}.',
 ];

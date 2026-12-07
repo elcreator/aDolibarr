@@ -34,7 +34,7 @@ use Elcreator\aFina\References\ReferenceQuery;
  * of a second order.
  *
  * The export state lives in the kernel reference of the order (`sales_order`
- * entity): `created`, `validated` or `conflict`, with the Dolibarr ref and lines hash.
+ * entity): `created`, `validated`, `conflict` or `cancelled`, with the Dolibarr ref and lines hash.
  */
 final class OrderExporter
 {
@@ -46,6 +46,9 @@ final class OrderExporter
 
     /** Client codes a later attempt can get past; everything else needs an operator. */
     public const RETRYABLE = ['CONNECTION_UNREACHABLE', 'TIMEOUT', 'RATE_LIMITED', 'SERVER_ERROR', 'INVALID_RESPONSE'];
+
+    /** Dolibarr sales order statuses (Commande::STATUS_*). */
+    private const STATUSES = [-1 => 'cancelled', 0 => 'a draft', 1 => 'validated', 2 => 'being shipped', 3 => 'closed'];
 
     private ?string $mainCurrency = null;
 
@@ -122,9 +125,162 @@ final class OrderExporter
         return $this->receipt($orderId, $binding, (bool) ($meta['adopted'] ?? false) ? 'adopted' : 'exported');
     }
 
+    /**
+     * Cancels the Dolibarr order of a shop order that is cancelled and fully refunded. Only the
+     * order this export created or adopted (its reference and `ref_ext`), and only while it is
+     * validated, not invoiced and not shipped; anything else is left to the operator with a code.
+     *
+     * @return array<string, mixed> receipt
+     * @throws SyncFailure
+     */
+    public function cancel(string $orderId, string $commerceSource = ''): array
+    {
+        $local = $this->scope->reference(self::ENTITY, 'order', $orderId);
+        $binding = $this->references->find($local);
+
+        if ($binding === null) {
+            return ['order_id' => $orderId, 'state' => 'skipped', 'skipped' => 'not_exported'];
+        }
+
+        $meta = (array) $binding->metadata;
+
+        if (($meta['state'] ?? '') === 'cancelled') {
+            return $this->receipt($orderId, $binding, 'unchanged');
+        }
+
+        // The event is a view of one moment; the shop decides now.
+        $order = $this->load($orderId);
+
+        if ($order->environment !== $this->scope->environment || ($commerceSource !== '' && $commerceSource !== $order->source)
+            || !$this->settings->cancels($order->status, $order->paymentStatus)) {
+            return ['order_id' => $orderId, 'state' => 'skipped', 'skipped' => 'not_cancelled'];
+        }
+
+        $id = (int) $binding->externalId;
+        $remote = $this->client->get("orders/{$id}")->data;
+
+        if (!is_array($remote) || !isset($remote['statut'])) {
+            throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} has an unexpected shape.", true);
+        }
+
+        $ref = (string) ($remote['ref'] ?? $id);
+
+        if (($meta['ref_ext'] ?? '') === '' || (string) ($remote['ref_ext'] ?? '') !== (string) $meta['ref_ext']) {
+            throw new SyncFailure('ORDER_CANCEL_BLOCKED', "Dolibarr order {$ref} does not carry the ref_ext of this order, so it was not cancelled.");
+        }
+
+        $status = (int) $remote['statut'];
+
+        if ($status !== -1) {
+            $blocked = match (true) {
+                $status !== 1 => 'is ' . (self::STATUSES[$status] ?? "in status {$status}"),
+                (int) ($remote['billed'] ?? 0) === 1 => 'is invoiced',
+                $this->hasShipments($id) => 'has shipments',
+                default => null,
+            };
+
+            if ($blocked !== null) {
+                throw new SyncFailure('ORDER_CANCEL_BLOCKED', "Dolibarr order {$ref} {$blocked}, so it was not cancelled; cancel or credit it in Dolibarr.");
+            }
+
+            if ($this->stockMovesOnValidation()) {
+                throw new SyncFailure('ORDER_CANCEL_STOCK', "Validating Dolibarr order {$ref} moved stock, which only Dolibarr's own Cancel returns; cancel it in Dolibarr.");
+            }
+
+            $this->markCancelled($orderId, $id);
+        }
+
+        $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'cancelled', 'ref' => $ref] + $meta));
+
+        return $this->receipt($orderId, $binding, $status === -1 ? 'already_cancelled' : 'cancelled');
+    }
+
+    private function hasShipments(int $id): bool
+    {
+        try {
+            $rows = $this->client->get("orders/{$id}/shipment")->data;
+        } catch (DolibarrException $e) {
+            if ($e->errorCode === 'NOT_FOUND') { // Dolibarr's answer for none
+                return false;
+            }
+
+            throw $e;
+        }
+
+        return is_array($rows) && $rows !== [];
+    }
+
+    /** Whether Dolibarr takes stock out when an order is validated; an unset constant is answered 400. */
+    private function stockMovesOnValidation(): bool
+    {
+        try {
+            return trim((string) $this->client->get('setup/conf/STOCK_CALCULATE_ON_VALIDATE_ORDER')->data) === '1';
+        } catch (DolibarrException $e) {
+            if (in_array($e->errorCode, ['VALIDATION', 'NOT_FOUND'], true)) {
+                return false;
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Dolibarr's REST API has no cancel call (up to its develop branch), so the status is written
+     * with `PUT orders/{id}` and read back. Unlike Commande::cancel() this runs no ORDER_CANCEL
+     * trigger; stock is safe because an order whose validation moved stock is refused before.
+     */
+    private function markCancelled(string $orderId, int $id): void
+    {
+        $failure = null;
+        $outage = null;
+        $request = new OperationRequest(
+            idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/cancel/{$orderId}",
+            class: OperationClass::NORMAL_WRITE,
+            body: ['statut' => -1],
+            scope: self::SCOPE,
+            connectionId: $this->scope->connectionId,
+            environment: $this->scope->environment,
+            target: "dolibarr_order:{$id}",
+            recovery: RecoveryStrategy::QUERY,
+        );
+
+        $result = $this->run($request, function () use ($id, &$failure, &$outage): array {
+            try {
+                $this->client->request('PUT', "orders/{$id}", [], ['statut' => -1, 'status' => -1]);
+            } catch (DolibarrException $e) {
+                throw $this->classify($e, $failure, $outage);
+            }
+
+            return ['id' => $id];
+        }, function () use ($id, &$outage): Recovery {
+            try {
+                $status = (int) ($this->client->get("orders/{$id}")->data['statut'] ?? 0);
+            } catch (\Throwable $e) {
+                $outage = self::outage($e) ?? $outage;
+
+                return Recovery::inconclusive($e->getMessage());
+            }
+
+            return $status === -1 ? Recovery::found(['id' => $id]) : Recovery::absent();
+        });
+
+        $this->settle($result, $failure, $outage, 'The order cancellation');
+
+        $status = (int) ($this->client->get("orders/{$id}")->data['statut'] ?? 0);
+
+        if ($status !== -1) {
+            throw new SyncFailure('ORDER_CANCEL_FAILED', "Dolibarr order {$id} is still " . (self::STATUSES[$status] ?? "in status {$status}") . ' after the update; cancel it in Dolibarr.');
+        }
+    }
+
     private function done(ExternalReference $binding): bool
     {
         $meta = (array) $binding->metadata;
+
+        // A cancelled order is final: a replayed capture must not validate it again.
+        if (($meta['state'] ?? '') === 'cancelled') {
+            return true;
+        }
 
         return ($meta['verified'] ?? false) === true
             && (($meta['state'] ?? '') === 'validated' || (!$this->settings->autoValidate && ($meta['state'] ?? '') === 'created'));

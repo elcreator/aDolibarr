@@ -51,6 +51,7 @@ class aDolibarrServiceProvider extends ServiceProvider
                 $app->make(Factory::class),
                 (array) ($config['client'] ?? []),
                 (int) ($config['health']['budget'] ?? 5),
+                max(1, (int) ($config['health']['liveness_timeout'] ?? 5)),
             );
         });
 

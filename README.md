@@ -126,6 +126,34 @@ While that consumer has not recorded the capture yet, the order still looks unpa
 retries the delivery (`AWAITING_PAYMENT_RECORD`) instead of skipping it. An empty `paid_statuses`
 exports on every qualifying capture, as before.
 
+## Cancelled and refunded orders
+
+When the shop order is cancelled and fully refunded (an aFina `OrderUpdated` whose status is one of
+`sales_order.cancel_statuses` and whose payment status is one of `sales_order.refunded_statuses`;
+sCommerce `9` canceled and `6` refunded), the exported Dolibarr order is cancelled. The order is read
+from the shop again first. Only the order this export created or adopted (its `ref_ext`) is touched,
+and only while it is validated, not invoiced and without shipments; otherwise the delivery fails
+with `ORDER_CANCEL_BLOCKED` and the operator cancels or credits it in Dolibarr. Replays are no-ops.
+
+Dolibarr's REST API has no cancel call, so the status is written with `PUT orders/{id}` and read
+back (`ORDER_CANCEL_FAILED` if Dolibarr did not keep it). This skips Dolibarr's `ORDER_CANCEL`
+trigger. An order whose validation moved stock (`STOCK_CALCULATE_ON_VALIDATE_ORDER`) is never
+cancelled this way (`ORDER_CANCEL_STOCK`): only Dolibarr's own Cancel returns the stock. Turn it off
+with `sales_order.cancel_on_refund = false`. An operator minimisation policy for this consumer that does
+not let `/status` and `/payment_status` through turns it off as well: order events are not
+subscribed or are skipped, and `adolibarr.status` says "cancellation off: minimisation policy lacks
+status fields".
+
+## Mapping values
+
+The aFina manager form, `afina.mapping.save` and `adolibarr.mapping.save` all check a value with
+the same rules before saving it (aFina's `MappingValueValidator`). A product, voucher product or
+warehouse needs the id of one that exists in Dolibarr, and a payment or shipping method needs an
+id from Dolibarr's dictionary. Typing a product ref, a dictionary code or a warehouse ref instead
+is refused, with the matching id as `suggested_value`. Tax values are checked for shape only. If
+the check fails nothing is saved: `afina.mapping_unchecked` with reason `unavailable` (Dolibarr
+down), `permission_denied` (key rejected, missing right or disabled module) or `failed`.
+
 ## Retries
 
 A refused write (400, 401, 403) is reported with its Dolibarr code and can be repeated after the
@@ -171,7 +199,7 @@ loaded. The tools act as the manager who owns the eMCP token and use the aFina p
 | `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's pause (paused while Dolibarr is down, reason, next probe) and deliveries by status, and the export settings |
 | `adolibarr.unmapped` | read, `afina_view` | Mappings the export waits for (products, gift cards, payment and shipping methods, taxes, warehouse) with counts, sample order ids and the lookup type |
 | `adolibarr.lookup` | read, `afina_view` | Up to 10 Dolibarr products, thirdparties, bank accounts, payment types, shipping methods or warehouses: id, ref and label |
-| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, conflict, failed, paused (Dolibarr down, with the next probe), retrying, pending, `awaiting_full_payment` or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its deliveries |
+| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, cancelled, conflict, failed, paused (Dolibarr down, with the next probe), retrying, pending, `awaiting_full_payment` or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its export and cancel deliveries (`kind`) |
 | `adolibarr.mapping.save` | write, `afina_manage` | Saves a mapping through aFina (revision check, audit); dead deliveries that failed on that key are redelivered |
 | `adolibarr.export.retry` | write, `afina_manage` | Redelivers the order's latest dead delivery; anything else is answered as it is |
 

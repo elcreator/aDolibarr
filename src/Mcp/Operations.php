@@ -11,7 +11,7 @@ use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
-use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
@@ -49,15 +49,7 @@ final class Operations
     public const LOOKUP_TYPES = ['product', 'thirdparty', 'bank_account', 'payment_type', 'shipping_method', 'warehouse'];
 
     /** The Dolibarr list each mapping domain takes its value from (adolibarr.lookup type); null: a number. */
-    public const DOMAIN_LOOKUP = [
-        'product_sku' => 'product',
-        OrderLineBuilder::VOUCHER_PRODUCT => 'product',
-        OrderLineBuilder::PAYMENT_METHOD => 'payment_type',
-        OrderLineBuilder::SHIPPING_METHOD => 'shipping_method',
-        OrderLineBuilder::WAREHOUSE => 'warehouse',
-        OrderLineBuilder::TAX_RATE => null,
-        OrderLineBuilder::TAX_CODE => null,
-    ];
+    public const DOMAIN_LOOKUP = MappingValueCheck::DOMAIN_LOOKUP;
 
     /** Dolibarr sales order statuses (Commande::STATUS_*). */
     private const ORDER_STATUSES = [-1 => 'canceled', 0 => 'draft', 1 => 'validated', 2 => 'shipment_in_progress', 3 => 'closed'];
@@ -118,6 +110,7 @@ final class Operations
                 'prices_include_tax' => $settings->pricesIncludeTax,
                 'currency' => $settings->mainCurrency ?? 'read from Dolibarr',
                 'voucher_skus' => $settings->voucherSkus,
+                'cancel_on_refund' => $this->cancellation($settings, $consumer),
             ],
         ];
     }
@@ -275,12 +268,13 @@ final class Operations
             throw AdminFailure::invalid('domain', 'aDolibarr reads the mapping domains ' . implode(', ', array_keys(self::DOMAIN_LOOKUP)) . '.');
         }
 
-        $value = self::mappingValue($domain, $a['value'] ?? null, filter_var($a['json'] ?? false, FILTER_VALIDATE_BOOLEAN));
+        // aFina checks the value with DolibarrConnector::validateMapping(), as for the manager form.
         $saved = (new AfinaOperations($this->app, $this->access, $this->gate))->mappingSave([
             'connection' => $connection->id(),
             'domain' => $domain,
             'key' => $a['key'] ?? null,
-            'value' => $value,
+            'value' => $a['value'] ?? null,
+            'json' => filter_var($a['json'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'expected_revision' => $a['expected_revision'] ?? null,
             'reason' => $a['reason'] ?? null,
         ]);
@@ -306,7 +300,8 @@ final class Operations
             throw AdminFailure::invalid('reason', 'A reason is required: say why, in the owner\'s words; it is kept in the audit trail.');
         }
 
-        $rows = $this->orderDeliveries($connection, $orderId, 50);
+        // Only the export is retried here; a cancellation is left to the operator.
+        $rows = $this->orderDeliveries($connection, $orderId, 50, false);
 
         if ($rows === []) {
             throw AdminFailure::notFound("No payment of order {$orderId} has reached aDolibarr on this connection.");
@@ -543,27 +538,48 @@ final class Operations
      *
      * @return list<object>
      */
-    private function orderDeliveries(Connection $connection, string $orderId, int $limit): array
+    /**
+     * This consumer's deliveries of an order, newest first: the captures of its payments (export)
+     * and, with $cancels, its OrderUpdated events (cancellation).
+     *
+     * @return list<object>
+     */
+    private function orderDeliveries(Connection $connection, string $orderId, int $limit, bool $cancels = true): array
     {
+        $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
+        $columns = ['d.id', 'd.status', 'd.attempts', 'd.last_error', 'd.remedy', 'd.error_code', 'd.remote_receipt', 'd.next_at', 'd.updated_at', 'd.created_at',
+            'e.event_id', 'e.event_type', 'e.payload'];
         $payments = Schema::hasTable('afina_payments')
             ? DB::table('afina_payments')->where('order_local_id', $orderId)->where('environment', $connection->environment())
                 ->orderByDesc('id')->limit(100)->pluck('uuid')->map(static fn ($uuid) => (string) $uuid)->all()
             : [];
+        $rows = [];
 
-        if ($payments === []) {
-            return [];
+        if ($payments !== []) {
+            $captures = DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
+                ->where('d.consumer_id', $consumer)
+                ->where('e.event_type', PaymentCaptured::TYPE)
+                ->where('e.source_entity_type', PaymentCaptured::ENTITY)
+                ->whereIn('e.source_entity_id', $payments)
+                ->orderByDesc('d.updated_at')->orderByDesc('d.created_at')->limit(200)
+                ->get($columns);
+            $rows = array_values(array_filter($captures->all(), static fn (object $row) => in_array($orderId, self::orders($row->payload), true)));
         }
 
-        $rows = DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
-            ->where('d.consumer_id', ADolibarrSubscriber::consumerId($connection->id(), $connection->environment()))
-            ->where('e.event_type', PaymentCaptured::TYPE)
-            ->where('e.source_entity_type', PaymentCaptured::ENTITY)
-            ->whereIn('e.source_entity_id', $payments)
-            ->orderByDesc('d.updated_at')->orderByDesc('d.created_at')->limit(200)
-            ->get(['d.id', 'd.status', 'd.attempts', 'd.last_error', 'd.remedy', 'd.error_code', 'd.remote_receipt', 'd.next_at', 'd.updated_at',
-                'e.event_id', 'e.payload']);
+        if ($cancels) {
+            // An order event names the shop order itself as its source entity.
+            $rows = [...$rows, ...DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
+                ->where('d.consumer_id', $consumer)
+                ->where('e.event_type', ADolibarrSubscriber::ORDER_UPDATED)
+                ->where('e.source', '!=', ADolibarrSubscriber::SOURCE)
+                ->where('e.source_entity_type', 'order')
+                ->where('e.source_entity_id', $orderId)
+                ->orderByDesc('d.updated_at')->orderByDesc('d.created_at')->limit($limit)
+                ->get($columns)->all()];
+            usort($rows, static fn (object $a, object $b) => [(string) $b->updated_at, (string) $b->created_at] <=> [(string) $a->updated_at, (string) $a->created_at]);
+        }
 
-        return array_slice(array_values(array_filter($rows->all(), static fn (object $row) => in_array($orderId, self::orders($row->payload), true))), 0, $limit);
+        return array_slice($rows, 0, $limit);
     }
 
     /** One delivery: status, error code, translated remedy and the mapping it waits for; never the error text. */
@@ -575,15 +591,21 @@ final class Operations
         $receipt = json_decode((string) $row->remote_receipt, true);
         $outcome = null;
 
-        foreach ((array) ($receipt['exports'] ?? []) as $export) {
+        foreach ([...(array) ($receipt['exports'] ?? []), $receipt['cancel'] ?? null] as $export) {
             if (is_array($export) && (string) ($export['order_id'] ?? '') === $orderId) {
                 $outcome = array_intersect_key($export, array_flip(['state', 'outcome', 'skipped', 'dolibarr_order_id', 'ref']));
             }
         }
 
+        // A skipped order change (not a cancellation) says so without an order id.
+        if ($outcome === null && is_array($receipt) && isset($receipt['skipped']) && is_string($receipt['skipped'])) {
+            $outcome = ['skipped' => $receipt['skipped']];
+        }
+
         return [
             'id' => (string) $row->id,
             'event' => (string) $row->event_id,
+            'kind' => ($row->event_type ?? '') === ADolibarrSubscriber::ORDER_UPDATED ? 'cancel' : 'export',
             'status' => (string) $row->status,
             'attempts' => (int) $row->attempts,
             'error_code' => $row->status === DeliveryStatus::SUCCEEDED ? null : $code,
@@ -620,6 +642,10 @@ final class Operations
     {
         if ($export !== null && $export['state'] === 'conflict') {
             return 'conflict';
+        }
+
+        if ($export !== null && $export['state'] === 'cancelled') {
+            return 'cancelled';
         }
 
         if ($export !== null && $export['verified']) {
@@ -670,46 +696,17 @@ final class Operations
         return $text === $key ? null : $text;
     }
 
-    /**
-     * The value the order export reads for a domain: a Dolibarr id (or an object with `id`), a
-     * rate, or for tax_code a rate or `{rate, vat_src_code}`.
-     */
-    private static function mappingValue(string $domain, mixed $value, bool $json): int|float|array
+    /** Whether the export cancels refunded orders, and why not when it does not. */
+    private function cancellation(OrderExportSettings $settings, string $consumer): array
     {
-        if ($json && is_string($value)) {
-            try {
-                $value = json_decode($value, true, 32, JSON_THROW_ON_ERROR);
-            } catch (\JsonException) {
-                throw AdminFailure::invalid('value', 'With json=true the value is valid JSON text.');
-            }
-        }
+        $minimisation = $this->app->bound('config') ? (array) $this->app['config']->get('cms.settings.aFina.minimisation', []) : [];
+        $off = match (true) {
+            !$settings->cancelOnRefund => 'cancellation off: sales_order.cancel_on_refund is false',
+            !ADolibarrSubscriber::policyCarriesStatuses($minimisation, $consumer) => ADolibarrSubscriber::CANCEL_OFF_POLICY,
+            default => null,
+        };
 
-        $rate = static fn (mixed $v): bool => is_numeric($v) && (float) $v >= 0 && (float) $v <= 100;
-
-        if ($domain === OrderLineBuilder::TAX_RATE) {
-            return $rate($value) ? $value + 0 : throw AdminFailure::invalid('value', 'A tax_rate value is a percent from 0 to 100, such as 20.');
-        }
-
-        if ($domain === OrderLineBuilder::TAX_CODE) {
-            if ($rate($value)) {
-                return $value + 0;
-            }
-
-            if (is_array($value) && array_diff(array_keys($value), ['rate', 'vat_src_code']) === [] && $value !== []
-                && (!isset($value['rate']) || $rate($value['rate'])) && (!isset($value['vat_src_code']) || is_string($value['vat_src_code']))) {
-                return $value;
-            }
-
-            throw AdminFailure::invalid('value', 'A tax_code value is a percent, or JSON {"rate": 10, "vat_src_code": "RED"}.');
-        }
-
-        $id = is_array($value) ? ($value['id'] ?? null) : $value;
-
-        if (!is_numeric($id) || (int) $id <= 0 || (string) (int) $id !== (string) $id) {
-            throw AdminFailure::invalid('value', "A {$domain} value is the Dolibarr id (adolibarr.lookup type " . self::DOMAIN_LOOKUP[$domain] . '), or JSON {"id": 12, ...}.');
-        }
-
-        return is_array($value) ? ['id' => (int) $id] + $value : (int) $id;
+        return ['enabled' => $off === null, 'off_reason' => $off, 'cancel_statuses' => $settings->cancelStatuses, 'refunded_statuses' => $settings->refundedStatuses];
     }
 
     private function dolibarrFailure(DolibarrException $e): AdminFailure

@@ -13,6 +13,8 @@ final readonly class OrderExportSettings
      * @param list<int> $skipStatuses order statuses that are never exported
      * @param list<int> $paidStatuses payment statuses of a fully paid order; empty exports at any payment status
      * @param list<string> $voucherSkus SKUs of multi-purpose vouchers; a trailing `*` matches a prefix
+     * @param list<int> $cancelStatuses order statuses of a cancelled order
+     * @param list<int> $refundedStatuses payment statuses of a fully refunded order
      */
     public function __construct(
         public string $exportOn = self::TRIGGER_PAYMENT_CAPTURED,
@@ -36,6 +38,11 @@ final readonly class OrderExportSettings
         public array $voucherSkus = [],
         // sCommerce sOrder::PAYMENT_STATUS_PAID; statuses are the source's own codes.
         public array $paidStatuses = [3],
+        // Cancel the Dolibarr order when the shop order is cancelled and fully refunded (OrderUpdated).
+        public bool $cancelOnRefund = true,
+        // sCommerce sOrder::ORDER_STATUS_CANCELED and sOrder::PAYMENT_STATUS_REFUNDED.
+        public array $cancelStatuses = [9],
+        public array $refundedStatuses = [6],
     ) {
         $allowed = [
             'unmapped_line' => [$unmappedLine, ['fail', 'free_text']],
@@ -85,6 +92,9 @@ final readonly class OrderExportSettings
             (string) ($order['note_private_template'] ?? $defaults->notePrivateTemplate),
             array_values(array_filter(array_map(static fn ($sku) => trim((string) $sku), (array) ($order['voucher_skus'] ?? [])), static fn (string $sku) => $sku !== '')),
             array_values(array_map('intval', (array) ($order['paid_statuses'] ?? $defaults->paidStatuses))),
+            (bool) ($order['cancel_on_refund'] ?? $defaults->cancelOnRefund),
+            array_values(array_map('intval', (array) ($order['cancel_statuses'] ?? $defaults->cancelStatuses))),
+            array_values(array_map('intval', (array) ($order['refunded_statuses'] ?? $defaults->refundedStatuses))),
         );
     }
 
@@ -95,6 +105,12 @@ final readonly class OrderExportSettings
     public static function forConnection(array $config, array $connectionConfig): self
     {
         return self::fromConfig(array_replace_recursive($config, array_intersect_key($connectionConfig, array_flip(['sales_order', 'tax', 'currency', 'stock']))));
+    }
+
+    /** Whether an order with these source statuses is cancelled and fully refunded, so its Dolibarr order is cancelled. */
+    public function cancels(int $status, int $paymentStatus): bool
+    {
+        return $this->cancelOnRefund && in_array($status, $this->cancelStatuses, true) && in_array($paymentStatus, $this->refundedStatuses, true);
     }
 
     /** The trigger in force for a payment method. */
