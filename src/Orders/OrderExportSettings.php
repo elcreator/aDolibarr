@@ -11,6 +11,7 @@ final readonly class OrderExportSettings
      * @param array<string, string> $exportOnByPaymentMethod payment method code => trigger
      * @param list<string> $exportOnKinds PaymentCaptured ledger kinds that export
      * @param list<int> $skipStatuses order statuses that are never exported
+     * @param list<string> $voucherSkus SKUs of multi-purpose vouchers; a trailing `*` matches a prefix
      */
     public function __construct(
         public string $exportOn = self::TRIGGER_PAYMENT_CAPTURED,
@@ -31,6 +32,7 @@ final readonly class OrderExportSettings
         public string $defaultWarehouse = 'default',
         public string $notePublicTemplate = "{delivery.title}\n{user.name}\n{delivery.address}\n{delivery.zip} {delivery.city}\n{delivery.country}\n{delivery.pickup_point_id}",
         public string $notePrivateTemplate = "EVO order {reference} (#{id})\nPayment method: {payment_method}",
+        public array $voucherSkus = [],
     ) {
         $allowed = [
             'unmapped_line' => [$unmappedLine, ['fail', 'free_text']],
@@ -78,6 +80,7 @@ final readonly class OrderExportSettings
             (string) ($config['stock']['default_warehouse'] ?? $defaults->defaultWarehouse),
             (string) ($order['note_public_template'] ?? $defaults->notePublicTemplate),
             (string) ($order['note_private_template'] ?? $defaults->notePrivateTemplate),
+            array_values(array_filter(array_map(static fn ($sku) => trim((string) $sku), (array) ($order['voucher_skus'] ?? [])), static fn (string $sku) => $sku !== '')),
         );
     }
 

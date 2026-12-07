@@ -3,9 +3,13 @@
 use Carbon\Carbon;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\DolibarrOrderDraft;
+use Elcreator\aDolibarr\Orders\LineTax;
+use Elcreator\aDolibarr\Orders\OrderDetails;
+use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Orders\OrderTotals;
 use Elcreator\aDolibarr\Sync\CustomerSync;
 use Elcreator\aDolibarr\Sync\ProductIdentity;
 use Elcreator\aDolibarr\Sync\SyncFailure;
@@ -166,6 +170,17 @@ final class AdolibarrFakeShop implements OrderProviderInterface, ProductProvider
     }
 }
 
+/** What the shop knows beyond the kernel snapshot: reference, line taxes, totals, voucher flags. */
+final class AdolibarrFakeDetails implements OrderDetailsReader
+{
+    public ?OrderDetails $details = null;
+
+    public function read(OrderSnapshot $order): OrderDetails
+    {
+        return $this->details ?? new OrderDetails();
+    }
+}
+
 /** Lets the create POST happen, then dies before the runner records it, like a killed worker. */
 final class AdolibarrKillingRunner implements OperationRunner
 {
@@ -275,7 +290,8 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
     }
 
     $products = new ProductIdentity($client, $references, $mappings, $shop, $scope);
-    $builder = new OrderLineBuilder($products, $mappings, $scope, $settings);
+    $details = new AdolibarrFakeDetails();
+    $builder = new OrderLineBuilder($products, $mappings, $scope, $settings, $details);
     $exporter = new OrderExporter($client, $shop, new CustomerSync($client, $references, $runner, $scope, 'test-hmac-key'), $builder, $references, $runner, $scope, $settings);
 
     return (object) [
@@ -284,6 +300,7 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
         'mappings' => $mappings,
         'shop' => $shop,
         'scope' => $scope,
+        'details' => $details,
     ];
 }
 
@@ -295,6 +312,21 @@ function adolibarrOrderBinding(): ?object
 function adolibarrRecordedCreate(): array
 {
     return adolibarrFixture('order-export-create')['request']['body'];
+}
+
+/**
+ * The recorded create body with the ranks sent since D07: count + 1 onwards instead of the
+ * recorded 1..count, which Dolibarr stored shifted (see `order-export-readback`).
+ */
+function adolibarrExpectedCreate(): array
+{
+    $body = adolibarrRecordedCreate();
+
+    foreach ($body['lines'] as $i => $line) {
+        $body['lines'][$i]['rang'] = count($body['lines']) + 1 + $i;
+    }
+
+    return $body;
 }
 
 function adolibarrDeliveryWorker(SubscriptionRegistry $registry, ?Minimiser $minimiser = null, int $attempts = 5): DeliveryWorker
@@ -316,7 +348,7 @@ it('builds exactly the order body that was recorded against Dolibarr 20', functi
 
     $draft = $stack->builder->build(adolibarrOrder(), 4, 'card');
 
-    expect($draft->body())->toEqual(adolibarrRecordedCreate())
+    expect($draft->body())->toEqual(adolibarrExpectedCreate())
         ->and($draft->refExt())->toBe('evo:default:order:1001')
         ->and($draft->warehouseId)->toBe(1);
 });
@@ -333,7 +365,7 @@ it('exports the order on PaymentCaptured: create, validate and read back', funct
         ->and($dolibarr->validations)->toBe(1)
         ->and($dolibarr->unexpected)->toBe([]);
 
-    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders') && $r->data() == adolibarrRecordedCreate());
+    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders') && $r->data() == adolibarrExpectedCreate());
     $dolibarr->http->assertSent(fn (Request $r) => str_ends_with($r->url(), '/orders/2/validate') && $r->data() === ['idwarehouse' => 1, 'notrigger' => 0]);
 
     $meta = json_decode(adolibarrOrderBinding()->metadata, true);
@@ -419,7 +451,7 @@ it('retries UNMAPPED_PRODUCT and succeeds once the SKU mapping is saved', functi
     expect($worker->run()->succeeded)->toBe(1)
         ->and($dolibarr->creates)->toBe(1)
         ->and(DB::table('afina_deliveries')->where('consumer_id', $stack->subscriber->id())->value('status'))->toBe(DeliveryStatus::SUCCEEDED);
-    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders') && $r->data() == adolibarrRecordedCreate());
+    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders') && $r->data() == adolibarrExpectedCreate());
 });
 
 it('redelivers a dead delivery when the mapping it waited for is saved', function () {
@@ -674,9 +706,11 @@ it('adds an adjustment line for a total that disagrees with the lines, or fails 
         ->and($e->mappingKey)->toBe('product_sku:ADJUSTMENT');
 
     $stack->mappings->put(new MappingChange(ProductIdentity::DOMAIN, 'ADJUSTMENT', 9, ADOLIBARR_OCONN, 'live'));
-    $last = $stack->builder->build($order, 4, 'card')->lines[3];
+    $lines = $stack->builder->build($order, 4, 'card')->lines;
 
-    expect($last)->toMatchArray(['fk_product' => 9, 'product_type' => 1, 'qty' => 1, 'subprice' => -1.0, 'tva_tx' => 20.0, 'label' => 'Price adjustment (EVO)', 'ref_ext' => 'evo:line:adjustment', 'rang' => 4]);
+    expect($lines[2])->toMatchArray(['fk_product' => 9, 'product_type' => 1, 'qty' => 1, 'subprice' => -1.0, 'tva_tx' => 20.0, 'label' => 'Price adjustment (EVO)', 'ref_ext' => 'evo:line:adjustment', 'rang' => 7])
+        // The shipping line stays last.
+        ->and($lines[3])->toMatchArray(['ref_ext' => 'evo:line:shipping', 'rang' => 8]);
 
     $strict = adolibarrOrderStack(new AdolibarrFakeDolibarr(), ['sales_order' => ['total_mismatch' => 'fail']]);
     $e = adolibarrCaught(fn () => $strict->builder->build($order, 4, 'card'));
@@ -724,7 +758,211 @@ it('has an operator message for every export failure code', function () {
     $lang = require adolibarrPath('lang/en/global.php');
 
     foreach (['UNMAPPED_PAYMENT_METHOD', 'UNMAPPED_SHIPPING_METHOD', 'UNMAPPED_SHIPPING_PRODUCT', 'UNMAPPED_TAX_RATE', 'UNMAPPED_WAREHOUSE',
+        'UNMAPPED_TAX_CODE', 'UNMAPPED_VOUCHER_PRODUCT', 'ORDER_TAX_MISMATCH',
         'CURRENCY_UNSUPPORTED', 'ORDER_TOTAL_MISMATCH', 'ORDER_STATE_CONFLICT', 'IDEMPOTENCY_MISMATCH', 'MINIMISATION_POLICY_MISSING', 'NOT_MODIFIED', 'NOT_FOUND', 'INVALID_RESPONSE'] as $code) {
         expect($lang)->toHaveKey(str_replace('aDolibarr::global.', '', (new SyncFailure($code, 'x'))->messageKey()));
     }
 });
+
+function adolibarrGiftLine(string $sku = 'GIFT-25', string $amount = '25.00'): OrderLine
+{
+    return new OrderLine('9:0', 9, 0, $sku, $sku, 'Gift card 25 EUR', '1', adolibarrMoney($amount), adolibarrMoney($amount), false, false);
+}
+
+it('sends the shop order of lines with the shipping line last and ranks Dolibarr keeps', function () {
+    $lines = adolibarrOrderStack(new AdolibarrFakeDolibarr())->builder->build(adolibarrOrder(), 4, 'card')->lines;
+
+    // Dolibarr 20 stored the recorded ranks 1, 2, 3 as 5, 6, 3: the shipping line came first.
+    expect(array_column(adolibarrFixture('order-export-readback')['body']['lines'], 'rang', 'ref_ext'))
+        ->toBe(['evo:line:shipping' => '3', 'evo:line:0:DEMO-SKU-1' => '5', 'evo:line:1:DEMO-SKU-2' => '6'])
+        ->and(array_column($lines, 'rang', 'ref_ext'))
+        ->toBe(['evo:line:0:DEMO-SKU-1' => 4, 'evo:line:1:DEMO-SKU-2' => 5, 'evo:line:shipping' => 6]);
+});
+
+it('maps the tax rate and code of each line and falls back to the order rate', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::TAX_CODE, 'SK-RED', ['rate' => 10, 'vat_src_code' => 'RED'], ADOLIBARR_OCONN, 'live'));
+    $stack->details->details = new OrderDetails(lineTaxes: [1 => new LineTax(10.0, 'SK-RED', '0.76', true)]);
+
+    $lines = $stack->builder->build(adolibarrOrder(), 4, 'card')->lines;
+
+    expect($lines[0])->toMatchArray(['tva_tx' => 20.0, 'subprice' => 12.5])->not->toHaveKey('vat_src_code')
+        ->and($lines[1])->toMatchArray(['tva_tx' => 10.0, 'vat_src_code' => 'RED', 'subprice' => 7.63636])
+        ->and($lines[2])->toMatchArray(['ref_ext' => 'evo:line:shipping', 'tva_tx' => 20.0]);
+});
+
+it('takes a line rate as given, 0 % included, and the line price basis over the setting', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    // No tax_rate mapping at all: no line needs the order rate.
+    $stack->mappings->put(new MappingChange('tax_rate', 'SK', null, ADOLIBARR_OCONN, 'live', expectedRevision: 1, tombstone: true));
+    $stack->details->details = new OrderDetails(
+        lineTaxes: [0 => new LineTax(0.0), 1 => new LineTax(5.0, 'UNKNOWN-CODE', null, false)],
+        totals: new OrderTotals(shippingTaxRate: 10.0),
+    );
+
+    $lines = $stack->builder->build(adolibarrOrder(), 4, 'card')->lines;
+
+    expect($lines[0])->toMatchArray(['tva_tx' => 0.0, 'subprice' => 15.0])
+        // An unmapped code keeps the shop rate and sends no Dolibarr VAT code.
+        ->and($lines[1])->toMatchArray(['tva_tx' => 5.0, 'subprice' => 8.4])->not->toHaveKey('vat_src_code')
+        ->and($lines[2])->toMatchArray(['tva_tx' => 10.0, 'subprice' => 4.36364]);
+});
+
+it('fails a tax code without a rate as UNMAPPED_TAX_CODE until the mapping is saved', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->details->details = new OrderDetails(lineTaxes: [0 => new LineTax(null, 'SK-STD')]);
+
+    $e = adolibarrCaught(fn () => $stack->builder->build(adolibarrOrder(), 4, 'card'));
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe('UNMAPPED_TAX_CODE')
+        ->and($e->retryable)->toBeTrue()
+        ->and($e->mappingKey)->toBe('tax_code:SK-STD');
+
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::TAX_CODE, 'SK-STD', 20, ADOLIBARR_OCONN, 'live'));
+
+    expect($stack->builder->build(adolibarrOrder(), 4, 'card')->lines[0])->toMatchArray(['tva_tx' => 20.0, 'subprice' => 12.5]);
+});
+
+it('exports a voucher line to its own product at 0 % without resolving the gift card SKU', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::VOUCHER_PRODUCT, '*', ['id' => 12, 'vat_src_code' => 'MPV'], ADOLIBARR_OCONN, 'live'));
+    $order = adolibarrOrder([], [new OrderLine('501:0', 501, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '2', adolibarrMoney('15.00'), adolibarrMoney('30.00'), true, true), adolibarrGiftLine()], '59.80');
+
+    $lines = $stack->builder->build($order, 4, 'card')->lines;
+
+    expect($lines[0])->toMatchArray(['fk_product' => 1, 'tva_tx' => 20.0, 'subprice' => 12.5])
+        ->and($lines[1])->toMatchArray(['fk_product' => 12, 'product_type' => 1, 'qty' => 1, 'subprice' => 25.0, 'tva_tx' => 0.0, 'vat_src_code' => 'MPV', 'label' => 'Gift card 25 EUR', 'ref_ext' => 'evo:line:1:GIFT-25'])
+        ->and($lines)->toHaveCount(3)
+        ->and($dolibarr->unexpected)->toBe([]);
+    $dolibarr->http->assertNotSent(fn (Request $r) => str_contains($r->url(), 'GIFT-25'));
+});
+
+it('exports a guest gift-card-only order without a tax rate mapping, on the voucher flag of the shop', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->mappings->put(new MappingChange('tax_rate', 'SK', null, ADOLIBARR_OCONN, 'live', expectedRevision: 1, tombstone: true));
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::VOUCHER_PRODUCT, 'GIFT-50', 13, ADOLIBARR_OCONN, 'live'));
+    $stack->details->details = new OrderDetails(vouchers: [0]);
+
+    $draft = $stack->builder->build(adolibarrOrder(['required' => false, 'method' => '', 'cost' => 0, 'country' => ''], [adolibarrGiftLine('GIFT-50', '50.00')], '50.00'), 4, 'card');
+
+    expect($draft->lines)->toHaveCount(1)
+        ->and($draft->lines[0])->toMatchArray(['fk_product' => 13, 'tva_tx' => 0.0, 'subprice' => 50.0, 'rang' => 2])->not->toHaveKey('vat_src_code');
+});
+
+it('parks an unmapped voucher product and redelivers it once the mapping is saved', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['voucher_skus' => [' GIFT-25 ', '']]]);
+    $stack->shop->orders['1001'] = adolibarrOrder(['required' => false, 'cost' => 0], [adolibarrGiftLine()], '25.00');
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $stack->subscriber->requeueOnMapping($stack->mappings, new DeliveryOperations());
+    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')), 1);
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    expect($worker->run()->dead)->toBe(1)
+        ->and(DB::table('afina_deliveries')->value('last_error'))->toContain('UNMAPPED_VOUCHER_PRODUCT')->toContain('[voucher_product:GIFT-25]');
+
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::VOUCHER_PRODUCT, 'GIFT-25', 12, ADOLIBARR_OCONN, 'live'));
+
+    expect(DB::table('afina_deliveries')->value('status'))->toBe(DeliveryStatus::QUEUED);
+});
+
+it('checks the mapped taxes against the shop totals and fails a difference beyond rounding with a code', function (?OrderTotals $totals, array $lineTaxes, ?string $code) {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->details->details = new OrderDetails(lineTaxes: $lineTaxes, totals: $totals);
+
+    if ($code === null) {
+        expect($stack->builder->build(adolibarrOrder(), 4, 'card')->lines)->toHaveCount(3);
+
+        return;
+    }
+
+    $e = adolibarrCaught(fn () => $stack->builder->build(adolibarrOrder(), 4, 'card'));
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe($code)
+        ->and($e->retryable)->toBeFalse();
+})->with([
+    'totals match' => [new OrderTotals('43.20', '7.20'), [0 => new LineTax(20.0, null, '5.00')], null],
+    'rounding is tolerated' => [new OrderTotals(43.21, 7.21), [], null],
+    'tax total differs' => [new OrderTotals('43.20', '3.60'), [], 'ORDER_TAX_MISMATCH'],
+    'line tax differs' => [null, [1 => new LineTax(20.0, null, '0.70')], 'ORDER_TAX_MISMATCH'],
+    // The adjustment line never absorbs a difference to the shop's own totals.
+    'grand total differs' => [new OrderTotals('45.00'), [], 'ORDER_TOTAL_MISMATCH'],
+]);
+
+it('reports a tax mismatch as a permanent delivery error', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->details->details = new OrderDetails(totals: new OrderTotals(null, '9.99'));
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
+
+    expect($e)->toBeInstanceOf(PermanentIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('ORDER_TAX_MISMATCH:')
+        ->and($e->remedy)->toBe('aDolibarr::global.error_order_tax_mismatch')
+        ->and($dolibarr->creates)->toBe(0);
+});
+
+it('skips the tax checks when taxes are off', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr(), ['tax' => ['mode' => 'none']]);
+    $stack->details->details = new OrderDetails(lineTaxes: [0 => new LineTax(20.0, 'SK-STD', '5.00')], totals: new OrderTotals('43.20', '7.20', 20.0));
+
+    expect(array_column($stack->builder->build(adolibarrOrder(), 4, 'card')->lines, 'tva_tx'))->toBe([0.0, 0.0, 0.0]);
+});
+
+it('sends the shop order number as ref_client and keeps the order id in ref_ext and the keys', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->details->details = new OrderDetails(reference: 'DEMO-1001');
+
+    $outcome = $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+
+    expect($outcome->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and(DB::table('afina_operations')->pluck('idempotency_key')->all())->toContain('adolibarr/' . ADOLIBARR_OCONN . '/order/create/1001');
+    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders')
+        && $r->data()['ref_client'] === 'DEMO-1001' && $r->data()['ref_ext'] === 'evo:default:order:1001'
+        && str_starts_with($r->data()['note_private'], 'EVO order DEMO-1001 (#1001)'));
+});
+
+it('still adopts the existing Dolibarr order by ref_ext when the shop order number is sent', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->exists = $dolibarr->validated = true;
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->details->details = new OrderDetails(reference: 'DEMO-1001');
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    foreach (range(1, 3) as $replay) {
+        expect($stack->subscriber->handle($event)->receipt['exports'][0])->toMatchArray(['dolibarr_order_id' => 2, 'state' => 'validated']);
+    }
+
+    expect($dolibarr->creates)->toBe(0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['adopted' => true, 'ref_ext' => 'evo:default:order:1001']);
+    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'GET' && str_contains(urldecode($r->url()), "t.ref_ext:=:'evo:default:order:1001'"));
+});
+
+it('reads the voucher SKUs from config', function () {
+    expect(OrderExportSettings::fromConfig(['sales_order' => ['voucher_skus' => [' GIFT-* ', '', 'MPV-1']]])->voucherSkus)->toBe(['GIFT-*', 'MPV-1'])
+        ->and((new OrderExportSettings())->voucherSkus)->toBe([]);
+});
+
+it('fails a voucher line the shop charged tax on instead of sending it at 0 %', function (LineTax $tax) {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr(), ['sales_order' => ['voucher_skus' => ['GIFT-25']]]);
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::VOUCHER_PRODUCT, '*', 12, ADOLIBARR_OCONN, 'live'));
+    $stack->details->details = new OrderDetails(lineTaxes: [0 => $tax]);
+    $order = adolibarrOrder(['required' => false, 'cost' => 0], [adolibarrGiftLine()], '25.00');
+
+    $e = adolibarrCaught(fn () => $stack->builder->build($order, 4, 'card'));
+
+    expect($e)->toBeInstanceOf(SyncFailure::class)
+        ->and($e->errorCode)->toBe('ORDER_TAX_MISMATCH')
+        ->and($e->getMessage())->toContain('GIFT-25');
+
+    $stack->details->details = new OrderDetails(lineTaxes: [0 => new LineTax(0.0, 'MPV', '0.00')]);
+    expect($stack->builder->build($order, 4, 'card')->lines[0])->toMatchArray(['fk_product' => 12, 'tva_tx' => 0.0]);
+})->with([
+    'a rate' => [new LineTax(20.0)],
+    'a tax amount' => [new LineTax(null, null, '4.17')],
+]);

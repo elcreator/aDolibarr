@@ -171,3 +171,28 @@ it('goes past the order source check when a provider is bound', function () {
 
     expect($e->getMessage())->not->toContain('ORDER_SOURCE_MISSING');
 });
+
+it('builds the order with the bound order details reader', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $shop = new AdolibarrFakeShop();
+    $shop->orders['1001'] = adolibarrOrder();
+    $reader = new class implements Elcreator\aDolibarr\Orders\OrderDetailsReader {
+        public function read(Elcreator\aFina\Commerce\OrderSnapshot $order): Elcreator\aDolibarr\Orders\OrderDetails
+        {
+            throw new RuntimeException("details read for order {$order->localId}");
+        }
+    };
+    $this->app->instance(Elcreator\aFina\Commerce\OrderProviderInterface::class, $shop);
+    $this->app->instance(Elcreator\aDolibarr\Orders\OrderDetailsReader::class, $reader);
+    $this->app->instance(Elcreator\aFina\Operations\OperationRunner::class, new Elcreator\aFina\Operations\DatabaseOperationRunner(60));
+    $this->app->instance(Illuminate\Http\Client\Factory::class, adolibarrHttp(['*' => function (Illuminate\Http\Client\Request $r) {
+        return match (true) {
+            str_contains($r->url(), 'MAIN_MONNAIE') => adolibarrReplay('setup-conf-main-currency'),
+            $r->method() === 'POST' && str_ends_with($r->url(), '/thirdparties') => adolibarrReplay('thirdparty-create'),
+            default => adolibarrReplay('thirdparties-list-empty'),
+        };
+    }]));
+    [$subscriber, $view] = adolibarrWiredDelivery($this->app);
+
+    expect(adolibarrCaught(fn () => $subscriber->handle($view))->getMessage())->toBe('details read for order 1001');
+});

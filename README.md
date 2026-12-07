@@ -47,6 +47,66 @@ set the currency in config instead:
 return ['currency' => ['main' => 'EUR']];
 ```
 
+## Order lines
+
+The Dolibarr order lists the lines in the shop's order: items, then a price adjustment line if the
+total disagrees, then the shipping line last. `ref_client` ("Ref. customer") is the shop's order
+number, for example `DEMO-1001`, when it is known (see the end of [Taxes](#taxes)); the `{reference}`
+note placeholder uses it too. The shop order id stays in
+`ref_ext` (`evo:<site>:order:<id>`), and only `ref_ext` is used to find an order that was already
+exported, so repeating an export never creates a second order.
+
+## Taxes
+
+aDolibarr does not compute taxes. It sends the rate and code the shop stored, or the rate you mapped:
+
+| Line | Rate sent to Dolibarr (`tva_tx`) |
+| --- | --- |
+| Item with a shop tax code | the `tax_code` mapping of the code: a rate (`10`) or `{"rate": 10, "vat_src_code": "RED"}`. `vat_src_code` is the Dolibarr VAT code. Without a mapping, the shop rate is sent without a VAT code; without a rate either, `UNMAPPED_TAX_CODE`. |
+| Item with a shop rate only | that rate, `0` included |
+| Item without tax data, adjustment | the order rate: `tax_rate` mapping of the delivery country (ISO2), then `*` |
+| Shipping | the shop's shipping tax rate, else the order rate |
+| Gift card (see below) | `0`, with the VAT code of its `voucher_product` mapping |
+
+The net price is the shop price divided by `1 + rate/100` when the price includes tax. A line can
+say whether its price includes tax; otherwise `tax.prices_include_tax` applies. With
+`tax.mode = none` every line is sent at 0 % and the checks below are skipped.
+
+When the shop stored the tax of a line or its order totals, aDolibarr compares them with the
+tax Dolibarr will compute from the lines it sends. A difference larger than rounding (one cent
+per line, at least `sales_order.total_tolerance`) stops the export: `ORDER_TAX_MISMATCH` for a
+tax amount, `ORDER_TOTAL_MISMATCH` for the grand total. The price adjustment line never covers it.
+Fix the mapping or the order, then redeliver.
+
+Line tax data, order totals, the order number and the voucher flag are not yet part of the
+aFina order snapshot. Until they are, every line uses the order rate, totals are not checked
+and `ref_client` is the order id. A site can provide them by binding an
+`Elcreator\aDolibarr\Orders\OrderDetailsReader` in the container.
+
+## Gift cards (multi-purpose vouchers)
+
+A multi-purpose voucher (a gift card usable for any goods) is a means of payment. In the EU, VAT
+is due when it is redeemed, not when it is sold. Its sale is money the shop owes the holder, a
+liability, not revenue. aDolibarr does not decide which cards are multi-purpose vouchers.
+You configure it:
+
+- `sales_order.voucher_skus`: SKUs of voucher products, a trailing `*` matches a prefix
+  (`['GIFT-*']`).
+- `voucher_product` mapping: voucher SKU (or `*`) to the id of a Dolibarr service set up as
+  a voucher liability, for example `12` or `{"id": 12, "vat_src_code": "MPV"}` for a VAT
+  exemption code. Without it the export waits with `UNMAPPED_VOUCHER_PRODUCT`.
+
+A voucher line goes to that product at 0 % VAT, at the price paid. If the shop charged VAT on the
+card (a line rate above 0 or a tax amount), the export stops with `ORDER_TAX_MISMATCH`. The
+accountant sets the product's accounting account (for example a customer advances or
+other liabilities account) in Dolibarr. Single-purpose vouchers (one kind of goods, VAT known at
+sale) are ordinary products: leave them out of `voucher_skus`.
+
+Paying an order with a gift card is a payment of that order, not a discount. aVoucher's payment
+method is named `giftcard`. Map the method code its captures carry like any other payment method,
+for example a `payment_method` mapping `giftcard` to a Dolibarr payment type (for example a "Gift card" entry in the payment types
+dictionary). The VAT on the goods is on their own lines, as usual.
+
 ## Retries
 
 A refused write (400, 401, 403) is reported with its Dolibarr code and can be repeated after the

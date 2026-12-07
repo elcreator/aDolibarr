@@ -6,6 +6,7 @@ use Elcreator\aDolibarr\Connection\ConnectionSettings;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
+use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
@@ -140,7 +141,8 @@ class aDolibarrServiceProvider extends ServiceProvider
             $runner = $app->make(OperationRunner::class);
             $hmacKey = (string) ($config['identity']['hmac_key'] ?? '');
             $customers = new CustomerSync($client, $references, $runner, $scope, $hmacKey !== '' ? $hmacKey : hash('sha256', 'adolibarr/guest/' . $scope->connectionId));
-            $builder = new OrderLineBuilder(new ProductIdentity($client, $references, $mappings, $products, $scope), $mappings, $scope, $settings);
+            $details = $app->bound(OrderDetailsReader::class) ? $app->make(OrderDetailsReader::class) : null;
+            $builder = new OrderLineBuilder(new ProductIdentity($client, $references, $mappings, $products, $scope), $mappings, $scope, $settings, $details);
 
             return new OrderExporter($client, $shop, $customers, $builder, $references, $runner, $scope, $settings);
         };
