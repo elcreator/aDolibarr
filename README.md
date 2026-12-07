@@ -5,8 +5,13 @@ shop orders to Dolibarr sales orders. aSync is not required.
 
 ## Connection
 
-Create a connection of the `dolibarr` connector in aFina, one per Dolibarr instance and environment
-(`live` or `test`).
+Create one connection of the `dolibarr` connector per Dolibarr instance and environment (`live` or
+`test`). aFina offers four ways, described under "Creating connections" in its README: the manager
+(Modules > aFina > Connections > *Add connection*), the site config (`cms.settings.aFina.connections`,
+applied by `php artisan afina:connections:sync`, with the API key named by environment variable), the
+console (`afina:connection:create dolibarr ...`, the key through `afina:connection:credentials --stdin`)
+and its agent tool `afina.connection.save`. Each checks the settings below against the connector's schema
+and runs "Test connection" after a change.
 
 | Setting | Meaning |
 | --- | --- |
@@ -24,6 +29,9 @@ into a config file.
 Every connection in status `active` or `degraded` gets one consumer of `PaymentCaptured` events, with
 the id `adolibarr/<connection id>/<environment>/orders.v1`. Without a connection nothing is registered
 and the kernel runs as before. Registration needs the kernel tables; on a fresh install it does nothing.
+Orders are read from the order source aFina binds as `OrderProviderInterface` (sCommerce through aFina's
+adapter); without one a delivery fails with `ORDER_SOURCE_MISSING` until a source is installed and the
+delivery is redelivered.
 
 ## Minimisation policy
 
@@ -140,7 +148,8 @@ capture that leaves the payment status as it was. The deadline is aFina's defaul
 (`delivery.park.max_days`, 90 days); after it the delivery goes dead with `PARKED_EXPIRED`.
 
 A dead ledger delivery has not recorded the capture either, so the export stays parked with a
-reason that says so (and `adolibarr.order` shows the remedy for it): fix the ledger consumer and
+reason and a park remedy that say so (aFina's deliveries list shows the remedy; `adolibarr.order`
+follows the ledger delivery as it is now): fix the ledger consumer and
 redeliver its delivery (consumer `afina/scommerce/ledger.v1`). The order update it makes wakes the
 aDolibarr delivery; it needs no redelivery of its own. To run a parked delivery by hand, use aFina's
 retry-now (`afina.delivery.retry_now`, `afina:deliveries retry-now`) or wake its subject
@@ -247,7 +256,7 @@ loaded. The tools act as the manager who owns the eMCP token and use the aFina p
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
-| `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's pause (paused while Dolibarr is down, reason, next probe) and deliveries by status, and the export settings |
+| `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's pause (paused while Dolibarr is down, reason, next probe) and deliveries by every aFina status (parked included), and the export settings |
 | `adolibarr.unmapped` | read, `afina_view` | Mappings the export waits for (products, gift cards, payment and shipping methods, taxes, warehouse) with counts, sample order ids and the lookup type |
 | `adolibarr.lookup` | read, `afina_view` | Up to 10 Dolibarr products, thirdparties, bank accounts, payment types, shipping methods or warehouses: id, ref and label |
 | `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, cancelled, conflict, failed, paused (Dolibarr down, with the next probe), retrying, pending, `awaiting_full_payment`, `awaiting_payment_record` (parked until the shop records the payment), parked or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its export and cancel deliveries (`kind`), with aFina's park (code, reason, subjects, since, until) and the next check of a parked one |
