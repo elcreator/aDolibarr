@@ -41,7 +41,8 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
     ];
 
     /** Mapping domains whose failure items a saved mapping can unblock. */
-    private const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE, OrderLineBuilder::WAREHOUSE];
+    private const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
+        OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::WAREHOUSE];
 
     private ?OrderExporter $built = null;
 

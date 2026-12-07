@@ -43,6 +43,9 @@ return [
         'skip_statuses' => [0, 9, 13],
         // fail: an unlinked SKU blocks the export. free_text: it becomes a line without product.
         'unmapped_line' => 'fail',
+        // SKUs of multi-purpose vouchers (gift cards); a trailing * matches a prefix, e.g. 'GIFT-*'.
+        // Their lines go to the product of the voucher_product mapping (SKU, then *) at 0 % VAT.
+        'voucher_skus' => [],
         // Dolibarr product refs of the shipping and the adjustment lines; both must be linked.
         'shipping_product_ref' => 'SHIPPING',
         'adjustment_product_ref' => 'ADJUSTMENT',
@@ -62,7 +65,8 @@ return [
     'tax' => [
         // Shop prices include tax.
         'prices_include_tax' => true,
-        // mapping: rate from the tax_rate mapping (country ISO2, then *). none: 0 %.
+        // mapping: each line's own rate and code (tax_code mapping) when the shop stored them,
+        // else the rate from the tax_rate mapping (country ISO2, then *). none: 0 %.
         'mode' => 'mapping',
     ],
 

@@ -38,7 +38,7 @@ Further observations used by the client and the health check:
 Sales order export (`order-export-*`, `orders-by-ref-ext-*`):
 
 - `GET /orders/ref_ext/{ref_ext}` with colons in the value (`evo:default:order:1001`), raw or percent-encoded, is refused with 403 by the SQL/script injection guard (`order-by-ref-ext-colon-refused`). The exporter looks the order up with `sqlfilters` on `t.ref_ext` instead; no match is 200 `[]`.
-- `POST /orders` returns the new id as a bare integer. Line `ref_ext`, `label` and `desc` are stored; the sent `rang` is not kept in order, and `date` is truncated to the day.
+- `POST /orders` returns the new id as a bare integer. Line `ref_ext`, `label` and `desc` are stored; `date` is truncated to the day. The sent ranks 1, 2, 3 were stored as 5, 6, 3 (`order-export-readback`): `Commande::addline` shifts the lines already inserted whenever a rank is not above the current line count. Since D07 the builder sends ranks from count + 1, which are kept; `order-export-create` was recorded before that change and the test re-ranks it. Re-record to confirm.
 - `POST /orders/{id}/validate` returns the validated order (final `ref`, `statut` 1); validating again answers 304 with an empty body (`order-export-validate-again`).
 - `setup/conf/MAIN_MONNAIE` returns the main currency as a JSON string.
 - The create body in `order-export-create` is the one OrderLineBuilder builds for the test order 1001; `tests/Unit/OrderExportTest.php` checks that they stay equal.
