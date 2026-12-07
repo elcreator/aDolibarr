@@ -174,6 +174,20 @@ if ($socid === null) {
     ]), 'thirdparty');
 }
 
+// Customer sync (D02): a twin-email pair for the ambiguity case, and a thirdparty created the way aDolibarr creates one.
+foreach (['Twin Customer A', 'Twin Customer B'] as $twin) {
+    findId('thirdparties', "(t.nom:=:'{$twin}')") ?? must(call('POST', 'thirdparties', [], ['name' => $twin, 'email' => 'twin.demo@example.test', 'client' => 1]), $twin);
+}
+
+$webCustomer = findId('thirdparties', "(t.ref_ext:=:'evo:default:user:77')");
+
+if ($webCustomer === null) {
+    $payload = ['name' => 'Web Customer', 'email' => 'web.demo@example.test', 'phone' => '+421900000000', 'client' => 1, 'ref_ext' => 'evo:default:user:77'];
+    $created = call('POST', 'thirdparties', [], $payload);
+    $webCustomer = (int) must($created, 'web customer');
+    record('thirdparty-create', 'POST', 'thirdparties', [], $created);
+}
+
 $contactId = findId('contacts', "(t.email:=:'contact.demo@example.test')");
 $contactId ??= (int) must(call('POST', 'contacts', [], ['socid' => $socid, 'firstname' => 'Demo', 'lastname' => 'Recipient', 'email' => 'contact.demo@example.test']), 'contact');
 
@@ -280,6 +294,12 @@ get('setup-company', 'setup/company');
 // Probes for modules that are not enabled on the stand.
 get('probe-supplierorders-module-off', 'supplierorders', ['limit' => 1]);
 get('probe-interventions-module-off', 'interventions', ['limit' => 1]);
+
+// Customer and product identity lookups (D02).
+get('thirdparties-by-ref-ext', 'thirdparties', ['sqlfilters' => "(t.ref_ext:=:'evo:default:user:77')", 'limit' => 2]);
+get('thirdparties-by-email-single', 'thirdparties', ['sqlfilters' => "(t.email:=:'jane.demo@example.test')", 'limit' => 2]);
+get('thirdparties-by-email-twin', 'thirdparties', ['sqlfilters' => "(t.email:=:'twin.demo@example.test')", 'limit' => 2]);
+get('product-by-ref-not-found', 'products/ref/NO-SUCH-SKU');
 
 // Error shapes.
 $bad = call('GET', 'orders/999999');
