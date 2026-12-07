@@ -1,0 +1,49 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/setup/dictionary/payment_types",
+        "query": {
+            "limit": 20
+        }
+    },
+    "status": 200,
+    "body": [
+        {
+            "id": "6",
+            "code": "CB",
+            "type": "2",
+            "label": "Credit card",
+            "module": null
+        },
+        {
+            "id": "7",
+            "code": "CHQ",
+            "type": "2",
+            "label": "Cheque",
+            "module": null
+        },
+        {
+            "id": "4",
+            "code": "LIQ",
+            "type": "2",
+            "label": "Cash",
+            "module": null
+        },
+        {
+            "id": "3",
+            "code": "PRE",
+            "type": "2",
+            "label": "Direct Debit",
+            "module": null
+        },
+        {
+            "id": "2",
+            "code": "VIR",
+            "type": "2",
+            "label": "Credit Transfer",
+            "module": null
+        }
+    ]
+}

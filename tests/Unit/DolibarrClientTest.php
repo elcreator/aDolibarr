@@ -167,6 +167,13 @@ it('does not follow redirects for writes', function () {
     expect(adolibarrCode(fn () => adolibarrClient($http)->request('POST', 'orders', [], [])))->toBe('REDIRECT_REFUSED');
 });
 
+it('reports the recorded 304 of a repeated validation as NOT_MODIFIED, not as a redirect', function () {
+    $http = adolibarrHttp(['*' => adolibarrReplay('order-export-validate-again')]);
+
+    expect(adolibarrCode(fn () => adolibarrClient($http)->request('POST', 'orders/2/validate', [], ['idwarehouse' => 1, 'notrigger' => 0])))
+        ->toBe('NOT_MODIFIED');
+});
+
 it('clamps timeouts and retries from the settings', function () {
     $settings = adolibarrSettings(['timeout' => 7, 'connect_timeout' => 3, 'read_retries' => 99]);
 

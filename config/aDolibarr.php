@@ -22,4 +22,51 @@ return [
         // Whole "Test connection" budget, in seconds.
         'budget' => 5,
     ],
+
+    // Sales order export (EVO order -> Dolibarr order).
+    'sales_order' => [
+        // payment_captured | order_created | manual; only payment_captured is handled so far.
+        'export_on' => 'payment_captured',
+        // Payment method code => trigger, e.g. ['cod' => 'order_created'].
+        'export_on_by_payment_method' => [],
+        // PaymentCaptured ledger kinds that export the order.
+        'export_on_kinds' => ['deposit', 'final', 'manual'],
+        // Order statuses never exported: deleted, canceled, failed.
+        'skip_statuses' => [0, 9, 13],
+        // fail: an unlinked SKU blocks the export. free_text: it becomes a line without product.
+        'unmapped_line' => 'fail',
+        // Dolibarr product refs of the shipping and the adjustment lines; both must be linked.
+        'shipping_product_ref' => 'SHIPPING',
+        'adjustment_product_ref' => 'ADJUSTMENT',
+        'adjustment_label' => 'Price adjustment (EVO)',
+        // Allowed difference between the order total and its lines, in the order currency.
+        'total_tolerance' => '0.01',
+        // adjustment_line | fail
+        'total_mismatch' => 'adjustment_line',
+        // Validate the order in Dolibarr after creating it.
+        'auto_validate' => true,
+        // Placeholders: {delivery.<key>}, {user.<key>}, {reference}, {id}, {payment_method}.
+        // A line whose placeholders are all empty is left out.
+        'note_public_template' => "{delivery.title}\n{user.name}\n{delivery.address}\n{delivery.zip} {delivery.city}\n{delivery.country}\n{delivery.pickup_point_id}",
+        'note_private_template' => "EVO order {reference} (#{id})\nPayment method: {payment_method}",
+    ],
+
+    'tax' => [
+        // Shop prices include tax.
+        'prices_include_tax' => true,
+        // mapping: rate from the tax_rate mapping (country ISO2, then *). none: 0 %.
+        'mode' => 'mapping',
+    ],
+
+    'currency' => [
+        // main_only: the order currency must be Dolibarr's main currency.
+        'mode' => 'main_only',
+        // Dolibarr main currency; empty reads it from Dolibarr.
+        'main' => '',
+    ],
+
+    'stock' => [
+        // Key of the warehouse mapping used to validate orders.
+        'default_warehouse' => 'default',
+    ],
 ];

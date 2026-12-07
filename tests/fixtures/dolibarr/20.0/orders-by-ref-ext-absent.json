@@ -1,0 +1,14 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/orders",
+        "query": {
+            "sqlfilters": "(t.ref_ext:=:'evo:default:order:999999')",
+            "limit": 2
+        }
+    },
+    "status": 200,
+    "body": []
+}

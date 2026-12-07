@@ -34,3 +34,11 @@ Further observations used by the client and the health check:
 - A disabled or unauthorized module answers 403 `Forbidden` (`probe-supplierorders-module-off`), indistinguishable from a missing right.
 - `sqlfilters` values cannot contain a single quote: backslash and doubled-quote forms match nothing, a double-quoted value is rejected by Dolibarr's injection guard. `in` takes `'a','b'` without parentheses (`products-sqlfilter-in`, `-bad-syntax`).
 - Errors use `{"error":{"code","message"}}`; creating an order without `socid` is 400.
+
+Sales order export (`order-export-*`, `orders-by-ref-ext-*`):
+
+- `GET /orders/ref_ext/{ref_ext}` with colons in the value (`evo:default:order:1001`), raw or percent-encoded, is refused with 403 by the SQL/script injection guard (`order-by-ref-ext-colon-refused`). The exporter looks the order up with `sqlfilters` on `t.ref_ext` instead; no match is 200 `[]`.
+- `POST /orders` returns the new id as a bare integer. Line `ref_ext`, `label` and `desc` are stored; the sent `rang` is not kept in order, and `date` is truncated to the day.
+- `POST /orders/{id}/validate` returns the validated order (final `ref`, `statut` 1); validating again answers 304 with an empty body (`order-export-validate-again`).
+- `setup/conf/MAIN_MONNAIE` returns the main currency as a JSON string.
+- The create body in `order-export-create` is the one OrderLineBuilder builds for the test order 1001; `tests/Unit/OrderExportTest.php` checks that they stay equal.

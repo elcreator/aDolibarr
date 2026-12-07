@@ -1,0 +1,15 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "POST",
+        "path": "/api/index.php/orders/2/validate",
+        "query": [],
+        "body": {
+            "idwarehouse": 1,
+            "notrigger": 0
+        }
+    },
+    "status": 304,
+    "body": ""
+}

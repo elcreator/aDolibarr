@@ -1,0 +1,161 @@
+<?php
+
+namespace Elcreator\aDolibarr\Orders;
+
+use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\Sync\SyncFailure;
+use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryStatus;
+use Elcreator\aFina\Delivery\EventSubscriberInterface;
+use Elcreator\aFina\Delivery\PermanentIntegrationException;
+use Elcreator\aFina\Delivery\RetryableIntegrationException;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Mappings\MappingSaved;
+use Illuminate\Contracts\Config\Repository as Config;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Consumer of one Dolibarr connection and environment: a qualifying PaymentCaptured
+ * exports the orders its allocations name. The payment event only says which order;
+ * the order itself is always loaded from the shop.
+ */
+final class ADolibarrSubscriber implements EventSubscriberInterface
+{
+    public const SOURCE = 'adolibarr';
+    public const VERSION = 'v1';
+
+    /**
+     * Minimisation policy for this consumer (K10): only the order link, the ledger
+     * kind (export trigger), the method code (payment method mapping) and the
+     * environment. Amounts, provider references and the execution context stay out.
+     */
+    public const MINIMISATION = [
+        'mode' => 'allowlist',
+        'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment'],
+        'mask' => [],
+    ];
+
+    /** Mapping domains whose failure items a saved mapping can unblock. */
+    private const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE, OrderLineBuilder::WAREHOUSE];
+
+    public function __construct(
+        private OrderExporter $exporter,
+        private SyncScope $scope,
+        private OrderExportSettings $settings,
+    ) {
+    }
+
+    public function id(): string
+    {
+        return self::SOURCE . '/' . $this->scope->connectionId . '/' . $this->scope->environment . '/orders.' . self::VERSION;
+    }
+
+    public function eventTypes(): array
+    {
+        return [PaymentCaptured::TYPE];
+    }
+
+    /**
+     * Subscribes this consumer for its connection and environment, and installs its
+     * minimisation policy unless the operator configured one for the same id.
+     */
+    public function register(SubscriptionRegistry $registry, Config $config): void
+    {
+        // The whole map is written: consumer ids contain dots, which config keys would split.
+        $recipients = (array) $config->get('cms.settings.aFina.minimisation.recipients', []);
+
+        if (!isset($recipients[$this->id()])) {
+            $recipients[$this->id()] = self::MINIMISATION;
+            $config->set('cms.settings.aFina.minimisation.recipients', $recipients);
+        }
+
+        $registry->register($this, $this->scope->connectionId, $this->scope->environment);
+    }
+
+    public function handle(IntegrationEvent $event): DeliveryOutcome
+    {
+        $payload = $event->payload;
+
+        // Loop prevention: nothing aDolibarr caused comes back to it.
+        if ($event->source === self::SOURCE || $event->event_type !== PaymentCaptured::TYPE) {
+            return DeliveryOutcome::succeeded(['skipped' => 'not_handled']);
+        }
+
+        if (!array_key_exists('ledger_kind', $payload)) {
+            throw new PermanentIntegrationException(
+                'MINIMISATION_POLICY_MISSING: the consumer received the observe-only view without the order link.',
+                'aDolibarr::global.error_minimisation_policy_missing',
+            );
+        }
+
+        $method = (string) ($payload['method_code'] ?? '');
+
+        if (($payload['environment'] ?? 'live') !== $this->scope->environment
+            || !in_array((string) $payload['ledger_kind'], $this->settings->exportOnKinds, true)
+            || $this->settings->triggerFor($method) !== OrderExportSettings::TRIGGER_PAYMENT_CAPTURED) {
+            return DeliveryOutcome::succeeded(['skipped' => 'not_a_trigger']);
+        }
+
+        $exports = [];
+
+        foreach ((array) ($payload['allocations'] ?? []) as $allocation) {
+            $orderId = is_array($allocation) ? (string) ($allocation['order_local_id'] ?? '') : '';
+
+            if ($orderId === '') {
+                continue;
+            }
+
+            try {
+                $exports[] = $this->exporter->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
+            } catch (SyncFailure $e) {
+                throw self::integrationError($e->errorCode, $e->getMessage(), $e->retryable, $e->messageKey(), $e->mappingKey, $e);
+            } catch (DolibarrException $e) {
+                throw self::integrationError($e->errorCode, $e->getMessage(), in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e);
+            }
+        }
+
+        return DeliveryOutcome::succeeded(['exports' => $exports]);
+    }
+
+    /**
+     * After a mapping of this connection is saved, redelivers this consumer's dead
+     * deliveries that failed on exactly that mapping (or on any key of the domain when
+     * the `*` fallback was saved). Deliveries still in retry run on their own backoff.
+     */
+    public function requeueOnMapping(MappingRepository $mappings, DeliveryOperations $operations): void
+    {
+        $mappings->onSaved(function (MappingSaved $event) use ($operations): void {
+            if ($event->connectionId !== $this->scope->connectionId || $event->environment !== $this->scope->environment
+                || !in_array($event->domain, self::MAPPING_DOMAINS, true)) {
+                return;
+            }
+
+            $needle = $event->sourceKey === '*' ? "[{$event->domain}:" : "[{$event->domain}:{$event->sourceKey}]";
+            $dead = DB::table('afina_deliveries')
+                ->where('consumer_id', $this->id())
+                ->where('status', DeliveryStatus::DEAD)
+                ->get(['id', 'last_error']);
+
+            foreach ($dead as $row) {
+                if (str_contains((string) $row->last_error, $needle)) {
+                    $operations->redeliver((string) $row->id, self::SOURCE, "Mapping {$event->domain}:{$event->sourceKey} saved.");
+                }
+            }
+        });
+    }
+
+    /** `CODE: message [domain:key]`: the code leads, the mapping key lets a saved mapping find the item. */
+    private static function integrationError(string $code, string $message, bool $retryable, string $messageKey, ?string $mappingKey, \Throwable $previous): \RuntimeException
+    {
+        $text = "{$code}: {$message}" . ($mappingKey !== null ? " [{$mappingKey}]" : '');
+
+        return $retryable
+            ? new RetryableIntegrationException($text, null, $previous)
+            : new PermanentIntegrationException($text, $messageKey, $previous);
+    }
+}
