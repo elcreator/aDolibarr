@@ -56,6 +56,11 @@ stored none; the `{reference}` note placeholder uses it too. The shop order id s
 `ref_ext` (`evo:<site>:order:<id>`), and only `ref_ext` is used to find an order that was already
 exported, so repeating an export never creates a second order.
 
+Before validating, aDolibarr reads the Dolibarr order back and compares its `ref_ext`, thirdparty
+and lines with what it sends. This also applies to an order it adopted by `ref_ext` or found after
+a lost answer. A difference stops the export with `ORDER_STATE_CONFLICT` and the draft is not
+validated. Adjust the order in Dolibarr and redeliver: the next attempt compares again and validates it.
+
 ## Taxes
 
 aDolibarr does not compute taxes. It sends the rate and code the shop stored, or the rate you mapped:
@@ -65,13 +70,15 @@ aDolibarr does not compute taxes. It sends the rate and code the shop stored, or
 | Item with a shop tax code | the `tax_code` mapping of the code: a rate (`10`) or `{"rate": 10, "vat_src_code": "RED"}`. `vat_src_code` is the Dolibarr VAT code. Without a mapping, the shop rate is sent without a VAT code; without a rate either, `UNMAPPED_TAX_CODE`. |
 | Item with a shop rate only | that rate, `0` included |
 | Item without tax data | the order rate: `tax_rate` mapping of the delivery country (ISO2), then `*` |
-| Price adjustment | the rate of the items it adjusts. Items at several rates get one adjustment line per rate (and VAT code), the difference split by the items' gross at each rate; gift cards and shipping do not count. Without items, the order rate. |
+| Price adjustment | the rate and price basis of the items it adjusts. Items at several rates (or bases) get one adjustment line per rate (and VAT code and basis), the difference split by the items' line totals in each; gift cards and shipping do not count. Without items, the order rate and the order's `prices_include_tax`. |
 | Shipping | the shop's shipping tax rate, else the order rate |
 | Gift card (see below) | `0`, with the VAT code of its `voucher_product` mapping |
 
 The net price is the shop price divided by `1 + rate/100` when the price includes tax. A line can
 say whether its price includes tax; otherwise `tax.prices_include_tax` applies. With
-`tax.mode = none` every line is sent at 0 % and the checks below are skipped.
+`tax.mode = none` every line is sent at 0 % and the checks below are skipped. The order `total`
+must be on the same basis as the lines' `line_total` (both with tax, or both without), since the
+adjustment is their difference.
 
 When the shop stored the tax of a line or its order totals, aDolibarr compares them with the
 tax Dolibarr will compute from the lines it sends. A difference larger than rounding (one cent
@@ -123,8 +130,10 @@ the order, with that capture's payment method as the Dolibarr payment type.
 
 The shop learns about a capture from the same event, through aFina's sCommerce ledger consumer.
 While that consumer has not recorded the capture yet, the order still looks unpaid, so aDolibarr
-retries the delivery (`AWAITING_PAYMENT_RECORD`) instead of skipping it. An empty `paid_statuses`
-exports on every qualifying capture, as before.
+retries the delivery (`AWAITING_PAYMENT_RECORD`) instead of skipping it. A dead ledger delivery
+has not recorded the capture either, so the export keeps waiting and in the end goes dead too:
+redeliver the ledger delivery (consumer `afina/scommerce/ledger.v1`) first, then the aDolibarr one.
+An empty `paid_statuses` exports on every qualifying capture, as before.
 
 ## Cancelled and refunded orders
 
@@ -134,6 +143,14 @@ sCommerce `9` canceled and `6` refunded), the exported Dolibarr order is cancell
 from the shop again first. Only the order this export created or adopted (its `ref_ext`) is touched,
 and only while it is validated, not invoiced and without shipments; otherwise the delivery fails
 with `ORDER_CANCEL_BLOCKED` and the operator cancels or credits it in Dolibarr. Replays are no-ops.
+
+An export also reads the shop order again right before it validates the Dolibarr draft, since the
+order may have been cancelled while the draft was being created. If it is now cancelled and fully
+refunded, the draft is not validated and the export is marked cancelled (receipt outcome
+`cancelled_before_validation`); delete the draft in Dolibarr if it is not needed. If it is now
+deleted or in one of `sales_order.skip_statuses`, the draft stays unvalidated (receipt `skipped:
+order_status` or `order_deleted`). Once the order is no longer skipped, its next capture or a
+redelivery validates it.
 
 Dolibarr's REST API has no cancel call, so the status is written with `PUT orders/{id}` and read
 back (`ORDER_CANCEL_FAILED` if Dolibarr did not keep it). This skips Dolibarr's `ORDER_CANCEL`

@@ -66,8 +66,9 @@ final class OrderLineBuilder
                 $lines[] = $this->voucherLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
             } else {
                 $lines[] = $item = $this->itemLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
-                $key = $item['tva_tx'] . '|' . ($item['vat_src_code'] ?? '');
-                $rates[$key] ??= ['rate' => (float) $item['tva_tx'], 'code' => (string) ($item['vat_src_code'] ?? ''), 'gross' => 0];
+                $includesTax = $this->includesTax($details->lineTaxes[$index] ?? null);
+                $key = $item['tva_tx'] . '|' . ($item['vat_src_code'] ?? '') . '|' . (int) $includesTax;
+                $rates[$key] ??= ['rate' => (float) $item['tva_tx'], 'code' => (string) ($item['vat_src_code'] ?? ''), 'includes_tax' => $includesTax, 'gross' => 0];
                 $rates[$key]['gross'] += $line->lineTotal->amount_minor;
             }
 
@@ -94,7 +95,7 @@ final class OrderLineBuilder
                 throw new SyncFailure('ORDER_TOTAL_MISMATCH', "The order total differs from its lines by {$diff->toDecimalString()} {$diff->currency}.");
             }
 
-            array_push($lines, ...$this->adjustmentLines($order, $diff, $rates));
+            array_push($lines, ...$this->adjustmentLines($order, $diff, $rates, $details->totals?->pricesIncludeTax ?? $this->settings->pricesIncludeTax));
         }
 
         if ($shipping !== null) {
@@ -223,18 +224,18 @@ final class OrderLineBuilder
 
     /**
      * The difference between the order total and its lines, taxed like the items it adjusts:
-     * at their rate when they share one, else one line per rate, split by the gross of the item
-     * lines at that rate (vouchers and shipping excluded); the largest share takes the rounding.
-     * Without item lines, the order rate.
+     * at their rate and price basis when they share them, else one line per rate (and basis),
+     * split by the line totals of the item lines in it (vouchers and shipping excluded); the
+     * largest share takes the rounding. Without item lines, the order rate and basis.
      *
-     * @param array<string, array{rate: float, code: string, gross: int}> $rates item lines by rate and VAT code
+     * @param array<string, array{rate: float, code: string, includes_tax: bool, gross: int}> $rates item lines by rate, VAT code and price basis
+     * @param bool $includesTax the order's price basis, for an order without item lines
      * @return list<array<string, mixed>>
      */
-    private function adjustmentLines(OrderSnapshot $order, Money $diff, array $rates): array
+    private function adjustmentLines(OrderSnapshot $order, Money $diff, array $rates, bool $includesTax): array
     {
         $product = $this->linkedProduct($this->settings->adjustmentProductRef, 'UNMAPPED_PRODUCT');
         $label = $this->settings->adjustmentLabel;
-        $includesTax = $this->settings->pricesIncludeTax;
         $rates = array_values(array_filter($rates, static fn (array $r) => $r['gross'] > 0));
 
         if ($rates === [] || $this->settings->taxMode === 'none') {
@@ -242,7 +243,7 @@ final class OrderLineBuilder
         }
 
         if (count($rates) === 1) {
-            return [$this->serviceLine($product, $label, $diff, $rates[0]['rate'], $includesTax, 'evo:line:adjustment', $rates[0]['code'])];
+            return [$this->serviceLine($product, $label, $diff, $rates[0]['rate'], $rates[0]['includes_tax'], 'evo:line:adjustment', $rates[0]['code'])];
         }
 
         usort($rates, static fn (array $a, array $b) => $b['gross'] <=> $a['gross']);
@@ -253,7 +254,7 @@ final class OrderLineBuilder
 
         foreach ($rates as $i => $r) {
             if ($shares[$i] !== 0) {
-                $out[] = $this->serviceLine($product, $label, new Money($shares[$i], $diff->currency), $r['rate'], $includesTax, 'evo:line:adjustment:' . ($i + 1), $r['code']);
+                $out[] = $this->serviceLine($product, $label, new Money($shares[$i], $diff->currency), $r['rate'], $r['includes_tax'], 'evo:line:adjustment:' . ($i + 1), $r['code']);
             }
         }
 
@@ -288,7 +289,7 @@ final class OrderLineBuilder
      */
     private function lineRate(OrderSnapshot $order, ?LineTax $tax): array
     {
-        $includesTax = $tax?->pricesIncludeTax ?? $this->settings->pricesIncludeTax;
+        $includesTax = $this->includesTax($tax);
 
         if ($this->settings->taxMode === 'none') {
             return [0.0, '', $includesTax];
@@ -309,6 +310,12 @@ final class OrderLineBuilder
         }
 
         return [$rate, is_array($value) ? trim((string) ($value['vat_src_code'] ?? '')) : '', $includesTax];
+    }
+
+    /** Whether the price of an item line includes tax: the line says so, else `tax.prices_include_tax`. */
+    private function includesTax(?LineTax $tax): bool
+    {
+        return $tax?->pricesIncludeTax ?? $this->settings->pricesIncludeTax;
     }
 
     private function shippingRate(OrderSnapshot $order, ?OrderTotals $totals): float

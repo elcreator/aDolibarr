@@ -541,15 +541,52 @@ it('adopts the Dolibarr order that already carries the ref_ext instead of creati
     $dolibarr->http->assertNotSent(fn (Request $r) => $r->method() === 'POST' && str_contains($r->url(), '/orders'));
 });
 
-it('validates an adopted draft order before reading it back', function () {
+it('verifies an adopted draft order against the EVO order, then validates and reads it back', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $dolibarr->exists = true;
     $stack = adolibarrOrderStack($dolibarr);
 
-    $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+    $outcome = $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+    $routes = array_map(static fn (array $pair) => $pair[0]->method() . ' ' . substr((string) parse_url($pair[0]->url(), PHP_URL_PATH), strlen('/api/index.php/')),
+        $dolibarr->http->recorded()->all());
+    $orderRoutes = array_values(array_filter($routes, static fn (string $route) => str_contains($route, 'orders/2')));
 
-    expect($dolibarr->creates)->toBe(0)->and($dolibarr->validations)->toBe(1);
+    expect($outcome->receipt['exports'][0])->toMatchArray(['outcome' => 'adopted', 'state' => 'validated'])
+        ->and($dolibarr->creates)->toBe(0)
+        ->and($dolibarr->validations)->toBe(1)
+        ->and($orderRoutes)->toBe(['GET orders/2', 'POST orders/2/validate', 'GET orders/2']);
 });
+
+it('never validates a found draft that differs from the EVO order, adopted or recovered', function (bool $recovered) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->exists = !$recovered;
+    $stack = adolibarrOrderStack($dolibarr, [], $recovered ? new AdolibarrKillingRunner(new DatabaseOperationRunner(60)) : null);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    if ($recovered) {
+        // The create reached Dolibarr, its answer was lost: the recovery finds the order by ref_ext, adopted=false.
+        expect(fn () => $stack->subscriber->handle($event))->toThrow(AdolibarrKilled::class);
+        Carbon::setTestNow(Carbon::now()->addSeconds(61));
+    }
+
+    $dolibarr->tamper = function (array $order): array {
+        $order['lines'][0]['subprice'] = '1.00000000';
+
+        return $order;
+    };
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
+    expect($e)->toBeInstanceOf(PermanentIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('ORDER_STATE_CONFLICT:')->toContain('(lines)')
+        ->and($dolibarr->validations)->toBe(0)
+        ->and($dolibarr->creates)->toBe($recovered ? 1 : 0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'conflict', 'conflict' => 'lines', 'adopted' => !$recovered]);
+    $dolibarr->http->assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/validate'));
+
+    // A replay of the binding compares again before validating.
+    expect(fn () => $stack->subscriber->handle($event))->toThrow(PermanentIntegrationException::class)
+        ->and($dolibarr->validations)->toBe(0);
+})->with(['adopted by ref_ext' => [false], 'recovered after a lost answer' => [true]]);
 
 it('flags a read-back that differs from the EVO order and never creates another order', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
@@ -564,7 +601,8 @@ it('flags a read-back that differs from the EVO order and never creates another 
     $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
     expect($e)->toBeInstanceOf(PermanentIntegrationException::class)
         ->and($e->getMessage())->toStartWith('ORDER_STATE_CONFLICT:')->toContain('(lines)')
-        ->and($e->remedy)->toBe('aDolibarr::global.error_order_state_conflict');
+        ->and($e->remedy)->toBe('aDolibarr::global.error_order_state_conflict')
+        ->and($dolibarr->validations)->toBe(0);
     expect(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'conflict', 'conflict' => 'lines']);
 
     // A redelivery reads the order again and stays parked while it still differs.
@@ -826,7 +864,7 @@ it('has an operator message for every export failure code', function () {
 
     foreach (['UNMAPPED_PAYMENT_METHOD', 'UNMAPPED_SHIPPING_METHOD', 'UNMAPPED_SHIPPING_PRODUCT', 'UNMAPPED_TAX_RATE', 'UNMAPPED_WAREHOUSE',
         'UNMAPPED_TAX_CODE', 'UNMAPPED_VOUCHER_PRODUCT', 'ORDER_TAX_MISMATCH',
-        'CURRENCY_UNSUPPORTED', 'ORDER_TOTAL_MISMATCH', 'ORDER_STATE_CONFLICT', 'IDEMPOTENCY_MISMATCH', 'MINIMISATION_POLICY_MISSING', 'NOT_MODIFIED', 'NOT_FOUND', 'INVALID_RESPONSE'] as $code) {
+        'CURRENCY_UNSUPPORTED', 'ORDER_TOTAL_MISMATCH', 'ORDER_STATE_CONFLICT', 'AWAITING_PAYMENT_RECORD', 'IDEMPOTENCY_MISMATCH', 'MINIMISATION_POLICY_MISSING', 'NOT_MODIFIED', 'NOT_FOUND', 'INVALID_RESPONSE'] as $code) {
         expect($lang)->toHaveKey(str_replace('aDolibarr::global.', '', (new SyncFailure($code, 'x'))->messageKey()));
     }
 });
@@ -1119,6 +1157,22 @@ it('puts the adjustment of a single-rate order at that rate, not the order rate'
     expect($lines[2])->toMatchArray(['ref_ext' => 'evo:line:adjustment', 'tva_tx' => 10.0, 'subprice' => -0.90909]);
 });
 
+it('puts the adjustment on the price basis of the lines it adjusts, so net lines get a net adjustment', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->mappings->put(new MappingChange(ProductIdentity::DOMAIN, 'ADJUSTMENT', 9, ADOLIBARR_OCONN, 'live'));
+    $line = static fn (string $sku, int $id, string $qty, string $unit, string $total, string $tax) => new OrderLine("{$id}:0", $id, 0, $sku, $sku, $sku, $qty,
+        adolibarrMoney($unit), adolibarrMoney($total), true, true, '20', null, adolibarrMoney($tax), false);
+    // Prices without tax (tax.prices_include_tax stays true): 43.20 net of lines and shipping, a 44.20 net total.
+    $order = adolibarrOrder([], [$line('DEMO-SKU-1', 501, '2', '15.00', '30.00', '6.00'), $line('DEMO-SKU-2', 502, '1', '8.40', '8.40', '1.68')], '44.20', 1, 3, null,
+        new KernelOrderTotals(shippingTaxRate: '20', taxTotal: adolibarrMoney('8.84'), grandTotal: adolibarrMoney('53.04'), pricesIncludeTax: false));
+
+    $lines = $stack->builder->build($order, 4, 'card')->lines;
+
+    expect((new OrderExportSettings())->pricesIncludeTax)->toBeTrue()
+        ->and($lines[2])->toMatchArray(['ref_ext' => 'evo:line:adjustment', 'tva_tx' => 20.0, 'subprice' => 1.0])
+        ->and($lines[3])->toMatchArray(['ref_ext' => 'evo:line:shipping', 'tva_tx' => 20.0, 'subprice' => 4.8]);
+});
+
 it('skips an order that is not fully paid without calling Dolibarr, and exports it on the capture that completes it', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $stack = adolibarrOrderStack($dolibarr);
@@ -1227,6 +1281,82 @@ it('retries an unpaid-looking order while the shop has not recorded the same cap
     Carbon::setTestNow(Carbon::now()->addHours(2));
 
     expect($worker->run()->succeeded)->toBe(1)
+        ->and($dolibarr->creates)->toBe(1);
+});
+
+it('keeps waiting while the shop ledger delivery of the capture is dead, and exports once both are redelivered', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 0);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    // aFina's sCommerce ledger consumer, failing for good until it is fixed.
+    $ledger = new class ($stack->shop) implements Elcreator\aFina\Delivery\EventSubscriberInterface {
+        public bool $broken = true;
+
+        public function __construct(private AdolibarrFakeShop $shop)
+        {
+        }
+
+        public function id(): string
+        {
+            return ADolibarrSubscriber::SHOP_LEDGER_CONSUMER;
+        }
+
+        public function eventTypes(): array
+        {
+            return [PaymentCaptured::TYPE];
+        }
+
+        public function handle(IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
+        {
+            if ($this->broken) {
+                throw new PermanentIntegrationException('LEDGER_BROKEN: the ledger refused the payment.');
+            }
+
+            $this->shop->orders['1001'] = adolibarrOrder();
+
+            return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded([]);
+        }
+    };
+    $registry->register($ledger, '', SubscriptionRegistry::ALL);
+    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')));
+    $delivery = fn (string $consumer) => DB::table('afina_deliveries')->where('consumer_id', $consumer)->first();
+    $statuses = [];
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+
+    foreach (range(1, 10) as $run) {
+        $worker->run();
+        $statuses[] = $delivery($stack->subscriber->id())->status;
+        Carbon::setTestNow(Carbon::now()->addHours(2));
+
+        if (end($statuses) === DeliveryStatus::DEAD) {
+            break;
+        }
+    }
+
+    expect($delivery(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::DEAD)
+        ->and(end($statuses))->toBe(DeliveryStatus::DEAD)
+        ->and($statuses)->not->toContain(DeliveryStatus::SUCCEEDED)
+        ->and($delivery($stack->subscriber->id())->last_error)->toContain('AWAITING_PAYMENT_RECORD:')->toContain('is dead')
+        ->toContain(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)
+        ->and($dolibarr->creates)->toBe(0);
+
+    // The operator fixes the ledger and redelivers both deliveries.
+    $ledger->broken = false;
+    $operations = new DeliveryOperations();
+    $operations->redeliver((string) $delivery(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->id, 'operator', 'Ledger fixed.');
+    $operations->redeliver((string) $delivery($stack->subscriber->id())->id, 'operator', 'Ledger fixed.');
+
+    foreach (range(1, 3) as $run) {
+        $worker->run();
+        Carbon::setTestNow(Carbon::now()->addHours(2));
+    }
+
+    expect($delivery(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::SUCCEEDED)
+        ->and($delivery($stack->subscriber->id())->status)->toBe(DeliveryStatus::SUCCEEDED)
         ->and($dolibarr->creates)->toBe(1);
 });
 
@@ -1630,4 +1760,65 @@ it('has an operator message for every cancellation failure code', function () {
     foreach (['ORDER_CANCEL_BLOCKED', 'ORDER_CANCEL_STOCK', 'ORDER_CANCEL_FAILED'] as $code) {
         expect($lang)->toHaveKey(str_replace('aDolibarr::global.', '', (new SyncFailure($code, 'x'))->messageKey()));
     }
+});
+
+// ---------------------------------------------------------------- D13: validate only a checked order
+
+it('does not validate the draft of an order cancelled and refunded by another worker during the create', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $cancel = null;
+    // Another worker handles the cancellation while the POST runs: there is no binding to cancel yet.
+    $dolibarr->onCreate = function () use ($dolibarr, &$stack, &$cancel): mixed {
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+        $cancel = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+
+        return adolibarrReplay('order-export-create');
+    };
+    $capture = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    $outcome = $stack->subscriber->handle($capture);
+    $replay = $stack->subscriber->handle($capture);
+    $again = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+
+    expect($cancel->receipt['cancel'])->toMatchArray(['state' => 'skipped', 'skipped' => 'not_exported'])
+        ->and($outcome->receipt['exports'][0])->toMatchArray(['state' => 'cancelled', 'outcome' => 'cancelled_before_validation', 'dolibarr_order_id' => 2, 'ref' => '(PROV2)'])
+        ->and($replay->receipt['exports'][0])->toMatchArray(['state' => 'cancelled', 'outcome' => 'unchanged'])
+        ->and($again->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'unchanged'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(0)
+        ->and($dolibarr->cancels)->toBe(0)
+        ->and($dolibarr->unexpected)->toBe([])
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'cancelled', 'ref_ext' => 'evo:default:order:1001']);
+    $dolibarr->http->assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/validate'));
+});
+
+it('leaves the draft of an order that moved to a skipped status during the create, and validates it once it is paid again', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $dolibarr->onCreate = function () use ($dolibarr, &$stack): mixed {
+        // Cancelled, the refund still pending: not a cancellation yet, but a skipped status.
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 3);
+        $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(9, 3), $stack->subscriber->id()));
+        $dolibarr->onCreate = null;
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+
+        return adolibarrReplay('order-export-create');
+    };
+    $capture = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    $outcome = $stack->subscriber->handle($capture);
+
+    expect($outcome->receipt['exports'][0])->toBe(['order_id' => '1001', 'state' => 'skipped', 'skipped' => 'order_status', 'dolibarr_order_id' => 2, 'ref' => '(PROV2)'])
+        ->and($dolibarr->validations)->toBe(0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'created'])->not->toHaveKey('verified');
+
+    $stack->shop->orders['1001'] = adolibarrOrder();
+
+    expect($stack->subscriber->handle($capture)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported', 'ref' => 'SO2612-0002'])
+        ->and($dolibarr->creates)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1);
 });
