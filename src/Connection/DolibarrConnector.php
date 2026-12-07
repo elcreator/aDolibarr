@@ -74,10 +74,19 @@ final class DolibarrConnector implements ConnectorInterface
             ->toArray();
     }
 
-    /** A client of the connection with its stored (or env-declared) API key. */
-    public function client(Connection $connection): DolibarrClient
+    /**
+     * A client of the connection with its stored (or env-declared) API key. With $timeout it is
+     * for one quick read: both timeouts are capped by it and nothing is retried.
+     */
+    public function client(Connection $connection, ?int $timeout = null): DolibarrClient
     {
-        return new DolibarrClient(ConnectionSettings::fromArray($connection->config(), $this->clientDefaults), $this->apiKey($connection), $this->http);
+        $settings = ConnectionSettings::fromArray($connection->config(), $this->clientDefaults);
+
+        if ($timeout !== null) {
+            $settings = $settings->with(min($settings->timeout, $timeout), min($settings->connectTimeout, $timeout), 0);
+        }
+
+        return new DolibarrClient($settings, $this->apiKey($connection), $this->http);
     }
 
     private function apiKey(Connection $connection): string

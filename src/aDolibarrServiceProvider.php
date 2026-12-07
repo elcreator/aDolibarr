@@ -3,6 +3,7 @@
 namespace Elcreator\aDolibarr;
 
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
+use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
@@ -141,7 +142,13 @@ class aDolibarrServiceProvider extends ServiceProvider
             return new OrderExporter($client, $shop, $customers, $builder, $references, $runner, $scope, $settings);
         };
 
-        return new ADolibarrSubscriber($exporter, $scope, $settings);
+        $health = (array) ($config['health'] ?? []);
+        $liveness = new Liveness(
+            static fn () => $app->make(DolibarrConnector::class)->client($connection, max(1, (int) ($health['liveness_timeout'] ?? 5))),
+            max(0, (int) ($health['liveness_ttl'] ?? 60)),
+        );
+
+        return new ADolibarrSubscriber($exporter, $scope, $settings, $liveness);
     }
 
     public function boot(): void

@@ -114,3 +114,16 @@ it('reads a config-declared key from the environment and reports a missing one',
 
     expect($missing['status'])->toBe('error')->and($ok['status'])->toBe('active');
 });
+
+it('builds a quick-read client whose timeouts are capped and which never retries', function () {
+    $repo = new ConnectionRepository(new Crypt(Crypt::generateKey()));
+    $connection = $repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'active', ['base_url' => 'https://erp.example.test', 'connect_timeout' => 2]));
+    $connector = new DolibarrConnector($repo, adolibarrHttp([]), ['read_retries' => 3]);
+    $settings = static fn ($client) => (fn () => $this->settings)->call($client);
+
+    $quick = $settings($connector->client($connection, 4));
+    $full = $settings($connector->client($connection));
+
+    expect([$quick->timeout, $quick->connectTimeout, $quick->readRetries])->toBe([4, 2, 0])
+        ->and([$full->timeout, $full->connectTimeout, $full->readRetries])->toBe([20, 2, 3]);
+});
