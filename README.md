@@ -256,7 +256,8 @@ Writes need eMCP write tools enabled, the `mcp:write` scope and a `reason`, kept
 trail. A connection argument is needed only with several Dolibarr connections. Answers never
 contain the API key, connection settings, Dolibarr response bodies, delivery error texts or
 customer data: a thirdparty created from a shop customer, or a private person, is listed without
-its name. Failures are told by their code and the translated remedy. The agent skill is in
+its name. Failures are told by their code and the translated remedy. The one text passed on is the
+reason of a parked delivery, which aDolibarr writes without customer data and aFina masks. The agent skill is in
 `skills/adolibarr/SKILL.md`.
 
 ## Tests

@@ -350,7 +350,8 @@ final class OrderExporter
     {
         $meta = (array) $binding->metadata;
 
-        return $this->settings->autoValidate && ($meta['state'] ?? '') === 'created' && !isset($meta['skipped']) && !$this->done($binding);
+        // A verified draft was finished while auto_validate was off.
+        return $this->settings->autoValidate && ($meta['state'] ?? '') === 'created' && ($meta['verified'] ?? false) !== true && !isset($meta['skipped']);
     }
 
     private function done(ExternalReference $binding): bool

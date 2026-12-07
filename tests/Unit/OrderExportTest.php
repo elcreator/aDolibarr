@@ -2034,6 +2034,10 @@ it('still refuses a cancellation for good when the draft is foreign or the expor
         $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['auto_validate' => false]]);
         $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
     }],
+    'draft exported without auto_validate, the setting turned on since' => [function (AdolibarrFakeDolibarr $dolibarr, object $stack) {
+        $off = adolibarrOrderStack($dolibarr, ['sales_order' => ['auto_validate' => false]]);
+        $off->subscriber->handle(adolibarrView(adolibarrCapture(), $off->subscriber->id()));
+    }],
 ]);
 
 it('has an operator message for every park and new failure code', function () {

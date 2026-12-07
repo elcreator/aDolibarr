@@ -40,7 +40,8 @@ use Illuminate\Support\Facades\Schema;
  * Laravel MCP and eMCP, so permissions, limits and the shape of every answer run in the ordinary
  * test suite. Every method checks the manager's aFina permission itself and answers from an
  * allowlist: no API key, connection config, raw Dolibarr bodies, delivery error texts, receipts
- * or customer data. A failure is told by its code and the translated remedy.
+ * or customer data. A failure is told by its code and the translated remedy; only the reason of a
+ * parked delivery, which aDolibarr writes without customer data, is passed on as aFina shows it.
  */
 final class Operations
 {
@@ -696,7 +697,10 @@ final class Operations
             return 'exported';
         }
 
-        $latest = $deliveries[0] ?? null;
+        // A newer order change that is no cancellation says nothing about where the order stands.
+        $telling = array_values(array_filter($deliveries, static fn (array $d) => !($d['kind'] === 'cancel' && $d['status'] === DeliveryStatus::SUCCEEDED
+            && isset($d['outcome']['skipped']) && !isset($d['outcome']['state']))));
+        $latest = $telling[0] ?? $deliveries[0] ?? null;
 
         return match (true) {
             $latest === null => $export === null ? 'not_seen' : 'exporting',

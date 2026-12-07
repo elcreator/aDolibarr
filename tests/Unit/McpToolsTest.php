@@ -276,6 +276,14 @@ it('shows an export parked until the shop records the payment, with the aFina pa
     expect(ADolibarrTool::operations()->order($this->args + ['order' => '1008', 'remote' => false])['deliveries'][0]['remedy'])
         ->toStartWith('The shop ledger delivery of this payment is dead')->toContain('afina/scommerce/ledger.v1');
 
+    // A newer order change that is no cancellation does not hide the parked export.
+    $change = adolibarrMcpDelivery(adolibarrMcpOrderUpdated('1008', 1, 0), $this->consumer, ['status' => DeliveryStatus::SUCCEEDED, 'completed_at' => Carbon::now(),
+        'updated_at' => Carbon::now()->addMinute(), 'remote_receipt' => json_encode(['skipped' => 'not_cancelled'])]);
+    $order = ADolibarrTool::operations()->order($this->args + ['order' => '1008', 'remote' => false]);
+
+    expect($order['deliveries'][0]['id'])->toBe($change)
+        ->and($order['state'])->toBe('awaiting_payment_record');
+
     // Another park, such as a cancellation waiting for the export, is told as parked.
     DB::table('afina_deliveries')->where('id', $parked)->update(['park_code' => 'AWAITING_ORDER_EXPORT', 'error_code' => 'AWAITING_ORDER_EXPORT']);
 
