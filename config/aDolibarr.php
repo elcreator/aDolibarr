@@ -41,6 +41,10 @@ return [
         'export_on_kinds' => ['deposit', 'final', 'manual'],
         // Order statuses never exported: deleted, canceled, failed.
         'skip_statuses' => [0, 9, 13],
+        // Payment statuses of a fully paid order (sCommerce: 3 = paid). A capture that leaves the order
+        // partly paid (a gift card plus a remainder) is skipped; the capture that completes it exports it.
+        // Empty exports on every qualifying capture.
+        'paid_statuses' => [3],
         // fail: an unlinked SKU blocks the export. free_text: it becomes a line without product.
         'unmapped_line' => 'fail',
         // SKUs of multi-purpose vouchers (gift cards); a trailing * matches a prefix, e.g. 'GIFT-*'.
@@ -52,7 +56,8 @@ return [
         'adjustment_label' => 'Price adjustment (EVO)',
         // Allowed difference between the order total and its lines, in the order currency.
         'total_tolerance' => '0.01',
-        // adjustment_line | fail
+        // adjustment_line | fail. The adjustment is taxed like the items: one line per item rate,
+        // split by the items' gross at each rate.
         'total_mismatch' => 'adjustment_line',
         // Validate the order in Dolibarr after creating it.
         'auto_validate' => true,

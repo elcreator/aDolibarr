@@ -22,7 +22,8 @@ use Elcreator\aFina\Mappings\MappingValue;
  * Taxes are mapped, never computed: a line takes the rate and code the shop stored on it
  * (tax_code mapping), else the order rate (tax_rate mapping by country). Multi-purpose
  * vouchers go to their own Dolibarr product at 0 %. When the shop stored order totals, the
- * tax and grand total Dolibarr will compute must match them.
+ * tax and grand total Dolibarr will compute must match them. Reference, line taxes and totals
+ * come from the kernel snapshot; a bound OrderDetailsReader may override them.
  */
 final class OrderLineBuilder
 {
@@ -53,15 +54,23 @@ final class OrderLineBuilder
     /** @throws SyncFailure */
     public function build(OrderSnapshot $order, int $socid, string $paymentMethod): DolibarrOrderDraft
     {
-        $details = $this->details?->read($order) ?? new OrderDetails();
+        $details = OrderDetails::fromSnapshot($order);
+        $details = $this->details === null ? $details : $details->overlay($this->details->read($order));
         $this->orderRate = null;
         $lines = [];
+        $rates = [];
         $gross = new Money(0, $order->currency);
 
         foreach ($order->lines as $index => $line) {
-            $lines[] = $this->isVoucher($line, $index, $details)
-                ? $this->voucherLine($order, $line, $index, $details->lineTaxes[$index] ?? null)
-                : $this->itemLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
+            if ($this->isVoucher($line, $index, $details)) {
+                $lines[] = $this->voucherLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
+            } else {
+                $lines[] = $item = $this->itemLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
+                $key = $item['tva_tx'] . '|' . ($item['vat_src_code'] ?? '');
+                $rates[$key] ??= ['rate' => (float) $item['tva_tx'], 'code' => (string) ($item['vat_src_code'] ?? ''), 'gross' => 0];
+                $rates[$key]['gross'] += $line->lineTotal->amount_minor;
+            }
+
             $gross = $gross->add($line->lineTotal);
         }
 
@@ -85,8 +94,7 @@ final class OrderLineBuilder
                 throw new SyncFailure('ORDER_TOTAL_MISMATCH', "The order total differs from its lines by {$diff->toDecimalString()} {$diff->currency}.");
             }
 
-            $lines[] = $this->serviceLine($this->linkedProduct($this->settings->adjustmentProductRef, 'UNMAPPED_PRODUCT'),
-                $this->settings->adjustmentLabel, $diff, $this->orderRate($order), $this->settings->pricesIncludeTax, 'evo:line:adjustment');
+            array_push($lines, ...$this->adjustmentLines($order, $diff, $rates));
         }
 
         if ($shipping !== null) {
@@ -198,18 +206,58 @@ final class OrderLineBuilder
     }
 
     /** @return array<string, mixed> */
-    private function serviceLine(int $product, string $label, Money $gross, float $rate, bool $includesTax, string $refExt): array
+    private function serviceLine(int $product, string $label, Money $gross, float $rate, bool $includesTax, string $refExt, string $code = ''): array
     {
-        return [
+        return self::compact([
             'fk_product' => $product,
             'product_type' => 1,
             'qty' => 1,
             'subprice' => $this->net($gross, $rate, $includesTax),
             'tva_tx' => $rate,
+            'vat_src_code' => $code,
             'desc' => $label,
             'label' => $label,
             'ref_ext' => $refExt,
-        ];
+        ]);
+    }
+
+    /**
+     * The difference between the order total and its lines, taxed like the items it adjusts:
+     * at their rate when they share one, else one line per rate, split by the gross of the item
+     * lines at that rate (vouchers and shipping excluded); the largest share takes the rounding.
+     * Without item lines, the order rate.
+     *
+     * @param array<string, array{rate: float, code: string, gross: int}> $rates item lines by rate and VAT code
+     * @return list<array<string, mixed>>
+     */
+    private function adjustmentLines(OrderSnapshot $order, Money $diff, array $rates): array
+    {
+        $product = $this->linkedProduct($this->settings->adjustmentProductRef, 'UNMAPPED_PRODUCT');
+        $label = $this->settings->adjustmentLabel;
+        $includesTax = $this->settings->pricesIncludeTax;
+        $rates = array_values(array_filter($rates, static fn (array $r) => $r['gross'] > 0));
+
+        if ($rates === [] || $this->settings->taxMode === 'none') {
+            return [$this->serviceLine($product, $label, $diff, $this->orderRate($order), $includesTax, 'evo:line:adjustment')];
+        }
+
+        if (count($rates) === 1) {
+            return [$this->serviceLine($product, $label, $diff, $rates[0]['rate'], $includesTax, 'evo:line:adjustment', $rates[0]['code'])];
+        }
+
+        usort($rates, static fn (array $a, array $b) => $b['gross'] <=> $a['gross']);
+        $weight = array_sum(array_column($rates, 'gross'));
+        $shares = array_map(static fn (array $r) => (int) round($diff->amount_minor * $r['gross'] / $weight), $rates);
+        $shares[0] += $diff->amount_minor - array_sum($shares);
+        $out = [];
+
+        foreach ($rates as $i => $r) {
+            if ($shares[$i] !== 0) {
+                $out[] = $this->serviceLine($product, $label, new Money($shares[$i], $diff->currency), $r['rate'], $includesTax, 'evo:line:adjustment:' . ($i + 1), $r['code']);
+            }
+        }
+
+        return $out;
     }
 
     private function isVoucher(OrderLine $line, int $index, OrderDetails $details): bool
@@ -405,6 +453,10 @@ final class OrderLineBuilder
 
     private function money(mixed $amount, string $currency): Money
     {
+        if ($amount instanceof Money) {
+            return $amount;
+        }
+
         $exponent = CurrencyTable::exponent($currency) ?? 2;
 
         return Money::fromDecimalString(number_format(round((float) $amount, $exponent), $exponent, '.', ''), $currency);

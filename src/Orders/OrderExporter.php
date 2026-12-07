@@ -41,6 +41,9 @@ final class OrderExporter
     public const ENTITY = 'sales_order';
     public const SCOPE = 'erp.order.create';
 
+    /** Skip reason of an order that is not fully paid yet: the capture that completes it exports it. */
+    public const AWAITING_FULL_PAYMENT = 'awaiting_full_payment';
+
     /** Client codes a later attempt can get past; everything else needs an operator. */
     public const RETRYABLE = ['CONNECTION_UNREACHABLE', 'TIMEOUT', 'RATE_LIMITED', 'SERVER_ERROR', 'INVALID_RESPONSE'];
 
@@ -77,10 +80,17 @@ final class OrderExporter
             // Always the current order: events arrive in any order and their payload is a view.
             $order = $this->load($orderId);
 
-            if ($order->deleted || in_array($order->status, $this->settings->skipStatuses, true)
-                || $order->environment !== $this->scope->environment
-                || ($commerceSource !== '' && $commerceSource !== $order->source)) {
-                return ['order_id' => $orderId, 'state' => 'skipped'];
+            $skip = match (true) {
+                $order->deleted => 'order_deleted',
+                in_array($order->status, $this->settings->skipStatuses, true) => 'order_status',
+                $order->environment !== $this->scope->environment => 'other_environment',
+                $commerceSource !== '' && $commerceSource !== $order->source => 'other_source',
+                $this->settings->paidStatuses !== [] && !in_array($order->paymentStatus, $this->settings->paidStatuses, true) => self::AWAITING_FULL_PAYMENT,
+                default => null,
+            };
+
+            if ($skip !== null) {
+                return ['order_id' => $orderId, 'state' => 'skipped', 'skipped' => $skip];
             }
 
             $this->checkCurrency($order);

@@ -15,6 +15,7 @@ use Elcreator\aDolibarr\Sync\ProductIdentity;
 use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Commerce\NotFoundException;
+use Elcreator\aFina\Commerce\OrderTotals as KernelOrderTotals;
 use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
@@ -224,7 +225,7 @@ function adolibarrMoney(string $amount): Money
 }
 
 /** Order 1001: the order the recorded `order-export-create` body was built from. */
-function adolibarrOrder(array $shipping = [], array $lines = [], ?string $total = null, int $status = 1): OrderSnapshot
+function adolibarrOrder(array $shipping = [], array $lines = [], ?string $total = null, int $status = 1, int $paymentStatus = 3, ?string $reference = null, ?KernelOrderTotals $totals = null): OrderSnapshot
 {
     $lines = $lines ?: [
         new OrderLine('501:0', 501, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '2', adolibarrMoney('15.00'), adolibarrMoney('30.00'), true, true),
@@ -235,30 +236,32 @@ function adolibarrOrder(array $shipping = [], array $lines = [], ?string $total 
         'scommerce', '1001', null, 1, 'live', '77', null,
         ['name' => 'Web Customer', 'email' => 'web.demo@example.test', 'phone' => '+421900000000'],
         $shipping + ['method' => 'courier', 'title' => 'Courier', 'cost' => '4.80', 'address' => 'Demo street 1', 'zip' => '81101', 'city' => 'Bratislava', 'country' => 'SK'],
-        $status, 2, '2026-12-06T10:00:00.000Z', '2026-12-06T10:00:00.000Z', 'EUR', adolibarrMoney($total ?? '43.20'), $lines, false,
+        $status, $paymentStatus, '2026-12-06T10:00:00.000Z', '2026-12-06T10:00:00.000Z', 'EUR', adolibarrMoney($total ?? '43.20'), $lines, false,
+        $reference, $totals,
     );
 }
 
-function adolibarrCapture(string $kind = 'final', string $environment = 'live', string $orderId = '1001', string $method = 'card'): IntegrationEvent
+function adolibarrCapture(string $kind = 'final', string $environment = 'live', string $orderId = '1001', string $method = 'card', bool $internal = false, int $amountMinor = 4320): IntegrationEvent
 {
+    // An internal payment source (K21): provider is the source id, no connection, no account.
     $payment = (object) [
-        'uuid' => '0192a4f0-7c1e-7d3a-9b1e-' . substr(hash('sha256', $kind . $orderId . $environment), 0, 12),
+        'uuid' => '0192a4f0-7c1e-7d3a-9b1e-' . substr(hash('sha256', $kind . $orderId . $environment . $method), 0, 12),
         'order_local_id' => $orderId,
         'commerce_source' => 'scommerce',
-        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e99',
-        'provider' => 'mock',
-        'account_key' => 'acct_demo',
+        'connection_id' => $internal ? '' : '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e99',
+        'provider' => $internal ? $method : 'mock',
+        'account_key' => $internal ? '' : 'acct_demo',
         'ledger_kind' => $kind,
     ];
     $transaction = (object) [
-        'fact_id' => '0192a4f0-7c1e-7d3a-9b1e-' . substr(hash('sha256', 'fact' . $kind . $orderId), 0, 12),
-        'uuid' => '0192a4f0-7c1e-7d3a-9b1e-' . substr(hash('sha256', 'tx' . $kind . $orderId), 0, 12),
-        'provider_fact_id' => 'pi_demo_' . $kind,
-        'amount_minor' => 4320,
+        'fact_id' => '0192a4f0-7c1e-7d3a-9b1e-' . substr(hash('sha256', 'fact' . $kind . $orderId . $method), 0, 12),
+        'uuid' => '0192a4f0-7c1e-7d3a-9b1e-' . substr(hash('sha256', 'tx' . $kind . $orderId . $method), 0, 12),
+        'provider_fact_id' => 'pi_demo_' . $kind . '_' . $method,
+        'amount_minor' => $amountMinor,
         'currency' => 'EUR',
         'method_code' => $method,
     ];
-    $context = new ExecutionContext($environment, $payment->connection_id, 'acct_demo', '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'user-7');
+    $context = new ExecutionContext($environment, $payment->connection_id, $payment->account_key, '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e02', 'user-7');
 
     return PaymentCaptured::event($payment, $transaction, $context, IntegrationEvent::newId(), '2026-12-06T10:05:00.000Z', '2026-12-06T10:05:00.100Z');
 }
@@ -647,7 +650,7 @@ it('maps export failures to retryable and permanent delivery errors', function (
 })->with([
     'unmapped payment method' => [fn ($s) => $s->mappings->put(new MappingChange('payment_method', 'card', null, ADOLIBARR_OCONN, 'live', expectedRevision: 1, tombstone: true)), RetryableIntegrationException::class, 'UNMAPPED_PAYMENT_METHOD'],
     'unmapped warehouse' => [fn ($s) => $s->mappings->put(new MappingChange('warehouse', 'default', null, ADOLIBARR_OCONN, 'live', expectedRevision: 1, tombstone: true)), RetryableIntegrationException::class, 'UNMAPPED_WAREHOUSE'],
-    'foreign currency' => [fn ($s) => $s->shop->orders['1001'] = new OrderSnapshot('scommerce', '1001', null, 1, 'live', '77', null, [], [], 1, 2, '2026-12-06T10:00:00.000Z', '2026-12-06T10:00:00.000Z', 'CZK', Money::fromDecimalString('100.00', 'CZK'), [], false), PermanentIntegrationException::class, 'CURRENCY_UNSUPPORTED'],
+    'foreign currency' => [fn ($s) => $s->shop->orders['1001'] = new OrderSnapshot('scommerce', '1001', null, 1, 'live', '77', null, [], [], 1, 3, '2026-12-06T10:00:00.000Z', '2026-12-06T10:00:00.000Z', 'CZK', Money::fromDecimalString('100.00', 'CZK'), [], false), PermanentIntegrationException::class, 'CURRENCY_UNSUPPORTED'],
     'order missing in the shop' => [fn ($s) => $s->shop->orders = [], PermanentIntegrationException::class, 'NOT_FOUND'],
     'Dolibarr rejects the order' => [fn ($s, $d) => $d->onCreate = fn () => adolibarrReplay('order-create-missing-socid'), PermanentIntegrationException::class, 'VALIDATION'],
     'Dolibarr fails during the create' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('{"error":{"code":500,"message":"boom"}}', 500), RetryableIntegrationException::class, 'OPERATION_UNKNOWN'],
@@ -966,3 +969,199 @@ it('fails a voucher line the shop charged tax on instead of sending it at 0 %', 
     'a rate' => [new LineTax(20.0)],
     'a tax amount' => [new LineTax(null, null, '4.17')],
 ]);
+
+/** Order 1001 with the K22 snapshot fields: line rates 20 % and 10 %, the shop's totals and order number. */
+function adolibarrTaxedOrder(int $paymentStatus = 3, ?string $total = null, ?KernelOrderTotals $totals = null): OrderSnapshot
+{
+    return adolibarrOrder([], [
+        new OrderLine('501:0', 501, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '2', adolibarrMoney('15.00'), adolibarrMoney('30.00'), true, true,
+            '20', null, adolibarrMoney('5.00'), true),
+        new OrderLine('502:0', 502, 0, 'DEMO-SKU-2', 'DEMO-SKU-2', 'Demo poster', '1', adolibarrMoney('8.40'), adolibarrMoney('8.40'), true, true,
+            '10', 'SK-RED', adolibarrMoney('0.76'), true),
+    ], $total, 1, $paymentStatus, 'DEMO-1001', $totals ?? new KernelOrderTotals(
+        shippingTaxRate: '20', taxTotal: adolibarrMoney('6.56'), grandTotal: adolibarrMoney('43.20'), pricesIncludeTax: true,
+    ));
+}
+
+it('takes the line rates, tax codes, totals and order number from the kernel snapshot', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::TAX_CODE, 'SK-RED', ['rate' => 10, 'vat_src_code' => 'RED'], ADOLIBARR_OCONN, 'live'));
+
+    $draft = $stack->builder->build(adolibarrTaxedOrder(), 4, 'card');
+
+    expect($draft->header['ref_client'])->toBe('DEMO-1001')
+        ->and($draft->header['ref_ext'])->toBe('evo:default:order:1001')
+        ->and($draft->lines[0])->toMatchArray(['tva_tx' => 20.0, 'subprice' => 12.5])->not->toHaveKey('vat_src_code')
+        ->and($draft->lines[1])->toMatchArray(['tva_tx' => 10.0, 'vat_src_code' => 'RED', 'subprice' => 7.63636])
+        ->and($draft->lines[2])->toMatchArray(['ref_ext' => 'evo:line:shipping', 'tva_tx' => 20.0, 'subprice' => 4.0]);
+});
+
+it('checks the snapshot tax amounts and totals in minor units', function (Closure $order, string $code) {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+
+    $e = adolibarrCaught(fn () => $stack->builder->build($order(), 4, 'card'));
+
+    expect($e)->toBeInstanceOf(SyncFailure::class)->and($e->errorCode)->toBe($code);
+})->with([
+    'order tax total' => [fn () => adolibarrTaxedOrder(3, null, new KernelOrderTotals(taxTotal: adolibarrMoney('7.20'))), 'ORDER_TAX_MISMATCH'],
+    'grand total' => [fn () => adolibarrTaxedOrder(3, null, new KernelOrderTotals(grandTotal: adolibarrMoney('44.00'))), 'ORDER_TOTAL_MISMATCH'],
+    'line tax amount' => [fn () => adolibarrOrder([], [
+        new OrderLine('501:0', 501, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '2', adolibarrMoney('15.00'), adolibarrMoney('30.00'), true, true, '20', null, adolibarrMoney('2.50')),
+        new OrderLine('502:0', 502, 0, 'DEMO-SKU-2', 'DEMO-SKU-2', 'Demo poster', '1', adolibarrMoney('8.40'), adolibarrMoney('8.40'), true, true),
+    ]), 'ORDER_TAX_MISMATCH'],
+]);
+
+it('lets a bound details reader override the snapshot part by part', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->details->details = new OrderDetails(reference: 'SHOP-77', lineTaxes: [1 => new LineTax(0.0)]);
+
+    $draft = $stack->builder->build(adolibarrTaxedOrder(3, null, new KernelOrderTotals(shippingTaxRate: '20')), 4, 'card');
+
+    expect($draft->header['ref_client'])->toBe('SHOP-77')
+        // Line 0 keeps the snapshot rate, line 1 takes the reader's.
+        ->and(array_column($draft->lines, 'tva_tx'))->toBe([20.0, 0.0, 20.0])
+        ->and(OrderDetails::fromSnapshot(adolibarrOrder())->lineTaxes)->toBe([])
+        ->and(OrderDetails::fromSnapshot(adolibarrOrder())->reference)->toBeNull();
+});
+
+it('splits the adjustment of a mixed-rate order by the gross of each rate, summing to the difference', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->mappings->put(new MappingChange(ProductIdentity::DOMAIN, 'ADJUSTMENT', 9, ADOLIBARR_OCONN, 'live'));
+    $stack->mappings->put(new MappingChange(OrderLineBuilder::TAX_CODE, 'SK-RED', ['rate' => 10, 'vat_src_code' => 'RED'], ADOLIBARR_OCONN, 'live'));
+    // A 1.20 coupon on 30.00 at 20 % and 8.40 at 10 %; no tax_rate mapping is needed.
+    $stack->mappings->put(new MappingChange('tax_rate', 'SK', null, ADOLIBARR_OCONN, 'live', expectedRevision: 1, tombstone: true));
+    $order = adolibarrTaxedOrder(3, '42.00', new KernelOrderTotals(shippingTaxRate: '20'));
+
+    $lines = $stack->builder->build($order, 4, 'card')->lines;
+    $adjustments = array_values(array_filter($lines, static fn (array $l) => str_starts_with($l['ref_ext'], 'evo:line:adjustment')));
+
+    expect($adjustments)->toHaveCount(2)
+        ->and($adjustments[0])->toMatchArray(['fk_product' => 9, 'ref_ext' => 'evo:line:adjustment:1', 'tva_tx' => 20.0, 'subprice' => -0.78333])->not->toHaveKey('vat_src_code')
+        ->and($adjustments[1])->toMatchArray(['fk_product' => 9, 'ref_ext' => 'evo:line:adjustment:2', 'tva_tx' => 10.0, 'vat_src_code' => 'RED', 'subprice' => -0.23636])
+        ->and(end($lines)['ref_ext'])->toBe('evo:line:shipping');
+
+    // Gross parts: -0.94 at 20 % and -0.26 at 10 %, together the -1.20 difference.
+    $gross = array_sum(array_map(static fn (array $l) => round($l['subprice'] * (1 + $l['tva_tx'] / 100), 2), $adjustments));
+    expect(round($gross, 2))->toBe(-1.2);
+});
+
+it('puts the adjustment of a single-rate order at that rate, not the order rate', function () {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr());
+    $stack->mappings->put(new MappingChange(ProductIdentity::DOMAIN, 'ADJUSTMENT', 9, ADOLIBARR_OCONN, 'live'));
+    $line = static fn (string $sku, int $id, string $price) => new OrderLine("{$id}:0", $id, 0, $sku, $sku, $sku, '1', adolibarrMoney($price), adolibarrMoney($price), true, true, '10');
+
+    $lines = $stack->builder->build(adolibarrOrder([], [$line('DEMO-SKU-1', 501, '20.00'), $line('DEMO-SKU-2', 502, '10.00')], '33.80'), 4, 'card')->lines;
+
+    expect($lines[2])->toMatchArray(['ref_ext' => 'evo:line:adjustment', 'tva_tx' => 10.0, 'subprice' => -0.90909]);
+});
+
+it('skips an order that is not fully paid without calling Dolibarr, and exports it on the capture that completes it', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->mappings->put(new MappingChange('payment_method', 'giftcard', 8, ADOLIBARR_OCONN, 'live'));
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+
+    $outcome = $stack->subscriber->handle(adolibarrView(adolibarrCapture('final', 'live', '1001', 'giftcard', true, 2500), $stack->subscriber->id()));
+
+    expect($outcome->kind)->toBe('succeeded')
+        ->and($outcome->receipt['exports'])->toBe([['order_id' => '1001', 'state' => 'skipped', 'skipped' => 'awaiting_full_payment']])
+        ->and(adolibarrOrderBinding())->toBeNull();
+    $dolibarr->http->assertNothingSent();
+
+    $stack->shop->orders['1001'] = adolibarrOrder();
+    $outcome = $stack->subscriber->handle(adolibarrView(adolibarrCapture('final', 'live', '1001', 'card', false, 1820), $stack->subscriber->id()));
+
+    expect($outcome->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported'])
+        ->and($dolibarr->creates)->toBe(1);
+    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders') && $r->data()['mode_reglement_id'] === 6);
+});
+
+it('exports at any payment status when no paid status is configured', function () {
+    $settings = OrderExportSettings::fromConfig(['sales_order' => ['paid_statuses' => []]]);
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['paid_statuses' => []]]);
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+
+    expect($settings->paidStatuses)->toBe([])
+        ->and((new OrderExportSettings())->paidStatuses)->toBe([3])
+        ->and(OrderExportSettings::fromConfig(['sales_order' => ['paid_statuses' => ['3', 7]]])->paidStatuses)->toBe([3, 7])
+        ->and($stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()))->receipt['exports'][0]['state'])->toBe('validated');
+});
+
+it('exports a gift-card-paid order through the delivery worker with the giftcard payment type mapping', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $stack->subscriber->requeueOnMapping($stack->mappings, new DeliveryOperations());
+    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')), 1);
+    $capture = adolibarrCapture('final', 'live', '1001', 'giftcard', true);
+
+    expect($capture->connection_id)->toBeNull()
+        ->and($capture->payload['provider'])->toBe('giftcard')
+        ->and($capture->payload['provider_account'])->toBe('');
+
+    (new OutboxPublisher($registry, 'eu'))->publish($capture);
+    expect($worker->run()->dead)->toBe(1)
+        ->and(DB::table('afina_deliveries')->value('last_error'))->toContain('UNMAPPED_PAYMENT_METHOD')->toContain('[payment_method:giftcard]')
+        ->and($dolibarr->creates)->toBe(0);
+
+    // E.g. a "Gift card" entry added to Dolibarr's payment types dictionary.
+    $stack->mappings->put(new MappingChange('payment_method', 'giftcard', 8, ADOLIBARR_OCONN, 'live'));
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and($dolibarr->creates)->toBe(1);
+    $dolibarr->http->assertSent(fn (Request $r) => $r->method() === 'POST' && str_ends_with($r->url(), '/orders')
+        && $r->data()['mode_reglement_id'] === 8 && str_contains($r->data()['note_private'], 'Payment method: giftcard'));
+});
+
+it('retries an unpaid-looking order while the shop has not recorded the same capture, then exports it', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 0);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    // Stands in for aFina's sCommerce ledger consumer: recording the capture makes the order paid.
+    $ledger = new class ($stack->shop) implements Elcreator\aFina\Delivery\EventSubscriberInterface {
+        public function __construct(private AdolibarrFakeShop $shop)
+        {
+        }
+
+        public function id(): string
+        {
+            return ADolibarrSubscriber::SHOP_LEDGER_CONSUMER;
+        }
+
+        public function eventTypes(): array
+        {
+            return [PaymentCaptured::TYPE];
+        }
+
+        public function handle(IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
+        {
+            $this->shop->orders['1001'] = adolibarrOrder();
+
+            return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded([]);
+        }
+    };
+    $registry->register($ledger, '', SubscriptionRegistry::ALL);
+    $worker = adolibarrDeliveryWorker($registry, Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation')));
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $first = $worker->run();
+    $delivery = DB::table('afina_deliveries')->where('consumer_id', $stack->subscriber->id())->first();
+
+    // aDolibarr ran before the ledger consumer of the same event.
+    expect($first->retried)->toBe(1)
+        ->and($first->succeeded)->toBe(1)
+        ->and($delivery->status)->toBe(DeliveryStatus::RETRY)
+        ->and($delivery->last_error)->toContain('AWAITING_PAYMENT_RECORD')
+        ->and($dolibarr->creates)->toBe(0);
+
+    Carbon::setTestNow(Carbon::now()->addHours(2));
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and($dolibarr->creates)->toBe(1);
+});
