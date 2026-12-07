@@ -160,8 +160,19 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         }
 
         foreach ($exports as $export) {
+            if (($export['skipped'] ?? null) !== OrderExporter::AWAITING_FULL_PAYMENT) {
+                continue;
+            }
+
             // Both consumers get the same capture; until the shop recorded it, the order cannot look paid.
-            if (($export['skipped'] ?? null) === OrderExporter::AWAITING_FULL_PAYMENT && $this->shopRecording($event->event_id)) {
+            $ledger = $this->shopLedgerStatus($event->event_id);
+
+            if ($ledger === DeliveryStatus::DEAD) {
+                throw new RetryableIntegrationException("AWAITING_PAYMENT_RECORD: the shop ledger delivery of this payment of order {$export['order_id']} is dead; "
+                    . 'redeliver it (consumer ' . self::SHOP_LEDGER_CONSUMER . '), then this delivery if it is dead too.');
+            }
+
+            if ($ledger !== null) {
                 throw new RetryableIntegrationException("AWAITING_PAYMENT_RECORD: the shop has not recorded this payment of order {$export['order_id']} yet.");
             }
         }
@@ -254,14 +265,19 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         return [false, $message . ' Dolibarr answers its status check, so only this order is retried.'];
     }
 
-    /** Whether the shop ledger consumer still has this event to record. */
-    private function shopRecording(string $eventId): bool
+    /**
+     * The status of the shop ledger delivery of this event while it has not recorded it, else null.
+     * A dead one has not recorded it either: it counts until the operator redelivers it.
+     */
+    private function shopLedgerStatus(string $eventId): ?string
     {
-        return DB::table('afina_deliveries')
+        $status = DB::table('afina_deliveries')
             ->where('event_id', $eventId)
             ->where('consumer_id', self::SHOP_LEDGER_CONSUMER)
-            ->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY])
-            ->exists();
+            ->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::DEAD])
+            ->value('status');
+
+        return $status === null ? null : (string) $status;
     }
 
     /**

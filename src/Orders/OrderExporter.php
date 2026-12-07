@@ -28,7 +28,7 @@ use Elcreator\aFina\References\ReferenceQuery;
 
 /**
  * Exports one commerce order to a Dolibarr sales order: create (or adopt the order
- * that already carries our `ref_ext`), validate, read back. Each step has its own
+ * that already carries our `ref_ext`), verify, validate, read back. Each step has its own
  * idempotency key, so a retry continues from the last completed step and a crash
  * between the POST and the local write is healed by the `ref_ext` lookup instead
  * of a second order.
@@ -73,7 +73,6 @@ final class OrderExporter
     {
         $local = $this->scope->reference(self::ENTITY, 'order', $orderId);
         $binding = $this->references->find($local);
-        $created = null;
 
         if ($binding !== null && $this->done($binding)) {
             return $this->receipt($orderId, $binding, 'unchanged');
@@ -114,11 +113,24 @@ final class OrderExporter
         // A flagged conflict is read back again: once the operator adjusted the order, it clears.
         unset($meta['conflict']);
 
-        if ($this->settings->autoValidate && !in_array($meta['state'] ?? '', ['validated', 'conflict'], true) && (int) ($created['statut'] ?? 0) < 1) {
+        // Verified before validation, whether created, adopted or recovered: a different order is never validated.
+        $remote = $this->readBack($local, $id, $meta);
+
+        if ($this->settings->autoValidate && (int) ($remote['statut'] ?? 0) === 0) {
+            $stop = $this->recheck($orderId, $local, $id, $meta, (string) ($remote['ref'] ?? ''));
+
+            if ($stop !== null) {
+                return $stop;
+            }
+
             $this->validate($orderId, $id, (int) ($meta['warehouse_id'] ?? 0));
+            $remote = $this->readBack($local, $id, $meta);
         }
 
-        $remote = $this->readBack($local, $id, $meta);
+        if ($this->settings->autoValidate && ($status = (int) ($remote['statut'] ?? 0)) < 1) {
+            throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} is " . (self::STATUSES[$status] ?? "in status {$status}") . ', not validated.', true);
+        }
+
         $state = $this->settings->autoValidate ? 'validated' : 'created';
         $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => $state, 'ref' => (string) ($remote['ref'] ?? ''), 'verified' => true] + $meta));
 
@@ -271,6 +283,39 @@ final class OrderExporter
         if ($status !== -1) {
             throw new SyncFailure('ORDER_CANCEL_FAILED', "Dolibarr order {$id} is still " . (self::STATUSES[$status] ?? "in status {$status}") . ' after the update; cancel it in Dolibarr.');
         }
+    }
+
+    /**
+     * Reads the shop order again right before validation: another worker may have handled its
+     * cancellation while the draft was being created, when there was no binding to cancel yet.
+     * A cancelled and refunded order marks the binding cancelled; a skipped status leaves the draft.
+     *
+     * @param array<string, mixed> $meta
+     * @return array<string, mixed>|null the receipt when the draft is not validated
+     */
+    private function recheck(string $orderId, ReferenceQuery $local, int $id, array $meta, string $ref): ?array
+    {
+        $order = $this->load($orderId);
+
+        if ($this->settings->cancels($order->status, $order->paymentStatus)) {
+            $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'cancelled', 'ref' => $ref] + $meta));
+
+            return $this->receipt($orderId, $binding, 'cancelled_before_validation');
+        }
+
+        $skip = match (true) {
+            $order->deleted => 'order_deleted',
+            in_array($order->status, $this->settings->skipStatuses, true) => 'order_status',
+            default => null,
+        };
+
+        if ($skip === null) {
+            return null;
+        }
+
+        $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'created', 'ref' => $ref] + $meta));
+
+        return ['order_id' => $orderId, 'state' => 'skipped', 'skipped' => $skip, 'dolibarr_order_id' => $id, 'ref' => $ref];
     }
 
     private function done(ExternalReference $binding): bool
@@ -436,10 +481,6 @@ final class OrderExporter
             $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'conflict', 'conflict' => $mismatch] + $meta));
 
             throw new SyncFailure('ORDER_STATE_CONFLICT', "Dolibarr order {$id} differs from the EVO order ({$mismatch}); adjust it in Dolibarr.");
-        }
-
-        if ($this->settings->autoValidate && (int) ($remote['statut'] ?? 0) < 1) {
-            throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} is not validated after validation.", true);
         }
 
         return $remote;

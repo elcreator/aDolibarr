@@ -54,6 +54,7 @@ return [
     'error_order_total_mismatch' => 'The order total does not match its lines.',
     'error_order_tax_mismatch' => 'The tax Dolibarr would compute from the mapped rates does not match the tax stored with the order. Check the tax mappings.',
     'error_order_state_conflict' => 'The Dolibarr order differs from the EVO order. Adjust it in Dolibarr.',
+    'error_awaiting_payment_record' => 'The shop has not recorded this payment yet, so the order does not look paid. If the shop ledger delivery of the payment is dead, redeliver it, then this delivery.',
     'error_idempotency_mismatch' => 'The same operation was requested with different data.',
     'error_minimisation_policy_missing' => 'aDolibarr receives payments without the order link. Configure its minimisation policy.',
     'error_not_modified' => 'Dolibarr reports that nothing changed.',
