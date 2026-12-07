@@ -1,0 +1,14 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/orders",
+        "query": {
+            "page": 50,
+            "limit": 100
+        }
+    },
+    "status": 200,
+    "body": []
+}

@@ -1,0 +1,22 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/products/1/stock",
+        "query": []
+    },
+    "status": 200,
+    "body": {
+        "stock_warehouses": {
+            "2": {
+                "real": "10",
+                "id": "2"
+            },
+            "1": {
+                "real": "50",
+                "id": "1"
+            }
+        }
+    }
+}

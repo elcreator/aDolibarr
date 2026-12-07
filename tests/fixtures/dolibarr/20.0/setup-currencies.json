@@ -1,0 +1,29 @@
+{
+    "dolibarr_version": "20.0.4",
+    "recorded_at": "2026-12-06",
+    "request": {
+        "method": "GET",
+        "path": "/api/index.php/setup/dictionary/currencies",
+        "query": {
+            "limit": 3
+        }
+    },
+    "status": 200,
+    "body": [
+        {
+            "code_iso": "AED",
+            "label": "United Arab Emirates Dirham",
+            "unicode": null
+        },
+        {
+            "code_iso": "AFN",
+            "label": "Afghanistan Afghani",
+            "unicode": "[1547]"
+        },
+        {
+            "code_iso": "ALL",
+            "label": "Albania Lek",
+            "unicode": "[76,101,107]"
+        }
+    ]
+}
