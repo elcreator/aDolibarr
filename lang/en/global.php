@@ -56,5 +56,6 @@ return [
     'error_not_modified' => 'Dolibarr reports that nothing changed.',
     'error_sku_duplicate_local' => 'Several shop products share this SKU. Make the SKU unique.',
     'error_product_sku_missing' => 'The order line has no SKU.',
+    'error_order_source_missing' => 'No order source is installed. Install or enable an order source such as sCommerce, then redeliver.',
     'error_version_unsupported' => 'Dolibarr :version is older than the supported 18.0.',
 ];

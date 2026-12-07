@@ -11,6 +11,7 @@ use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
 use Elcreator\aDolibarr\Sync\CustomerSync;
 use Elcreator\aDolibarr\Sync\ProductIdentity;
+use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
@@ -33,6 +34,8 @@ use Illuminate\Http\Client\Factory;
 class aDolibarrServiceProvider extends ServiceProvider
 {
     /** Translation namespace, and the config key under `cms.settings`. */
+    private const SCOMMERCE_ADAPTER = 'Elcreator\aFina\SCommerce\SCommerceAdapter';
+
     public const NAME = 'aDolibarr';
     public const VERSION = '0.1.0';
 
@@ -116,10 +119,21 @@ class aDolibarrServiceProvider extends ServiceProvider
         $settings = OrderExportSettings::fromConfig($merged);
 
         $exporter = static function () use ($app, $connection, $config, $scope, $settings): OrderExporter {
+            // aFina binds only the concrete adapter (and only when sCommerce is present), not the interface.
+            $shopId = match (true) {
+                $app->bound(OrderProviderInterface::class) => OrderProviderInterface::class,
+                $app->bound(self::SCOMMERCE_ADAPTER) => self::SCOMMERCE_ADAPTER,
+                default => null,
+            };
+
+            if ($shopId === null) {
+                throw new SyncFailure('ORDER_SOURCE_MISSING', 'No order source is available. Install or enable an order source such as sCommerce, then redeliver.');
+            }
+
             $env = (string) ($connection->config()['api_key_env'] ?? '');
             $apiKey = $env !== '' ? (string) getenv($env) : (string) ($app->make(ConnectionRepository::class)->credentials($connection->id())['api_key'] ?? '');
             $client = new DolibarrClient(ConnectionSettings::fromArray($connection->config(), (array) ($config['client'] ?? [])), $apiKey, $app->make(Factory::class));
-            $shop = $app->bound(OrderProviderInterface::class) ? $app->make(OrderProviderInterface::class) : $app->make('Elcreator\aFina\SCommerce\SCommerceAdapter');
+            $shop = $app->make($shopId);
             $products = $app->bound(ProductProviderInterface::class) ? $app->make(ProductProviderInterface::class) : $shop;
             $references = $app->make(ExternalReferenceRepository::class);
             $mappings = $app->make(MappingRepository::class);

@@ -115,3 +115,59 @@ it('skips the integration when it is switched off', function () {
 
     expect(adolibarrRegistry($this->app)->handledConsumers())->toBe([]);
 });
+
+/** The subscriber the provider registered for the single connection, and its capture view. */
+function adolibarrWiredDelivery(Container $app, string $kind = 'final'): array
+{
+    $subscriber = adolibarrRegistry($app)->subscriber(adolibarrRegistryId($app));
+
+    return [$subscriber, adolibarrView(adolibarrCapture($kind), $subscriber->id())];
+}
+
+function adolibarrRegistryId(Container $app): string
+{
+    return $app->make(SubscriptionRegistry::class)->handledConsumers()[0];
+}
+
+it('fails the delivery permanently with ORDER_SOURCE_MISSING when no order source is bound', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $http = adolibarrHttp([]);
+    $this->app->instance(Illuminate\Http\Client\Factory::class, $http);
+    [$subscriber, $view] = adolibarrWiredDelivery($this->app);
+
+    $e = adolibarrCaught(fn () => $subscriber->handle($view));
+
+    expect($e)->toBeInstanceOf(Elcreator\aFina\Delivery\PermanentIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('ORDER_SOURCE_MISSING:')
+        ->and($e->getMessage())->toContain('nstall or enable an order source such as sCommerce, then redeliver')
+        ->and($e)->not->toBeInstanceOf(Illuminate\Contracts\Container\BindingResolutionException::class)
+        ->and((require adolibarrPath('lang/en/global.php'))['error_order_source_missing'])->toContain('redeliver');
+    $http->assertNothingSent();
+});
+
+it('still registers the consumer without an order source, so the operator sees the failure', function () {
+    adolibarrConnect($this->connections, 'acme');
+
+    expect(adolibarrRegistry($this->app)->handledConsumers())->toHaveCount(1);
+});
+
+it('goes past the order source check when a provider is bound', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $shop = new class implements Elcreator\aFina\Commerce\OrderProviderInterface {
+        public int $loads = 0;
+
+        public function get(string $localId): Elcreator\aFina\Commerce\OrderSnapshot
+        {
+            $this->loads++;
+
+            throw new Elcreator\aFina\Commerce\NotFoundException("No order {$localId}.");
+        }
+    };
+    $this->app->instance(Elcreator\aFina\Commerce\OrderProviderInterface::class, $shop);
+    $this->app->instance(Illuminate\Http\Client\Factory::class, adolibarrHttp(['*' => Illuminate\Http\Client\Factory::response('{}', 200)]));
+    [$subscriber, $view] = adolibarrWiredDelivery($this->app);
+
+    $e = adolibarrCaught(fn () => $subscriber->handle($view));
+
+    expect($e->getMessage())->not->toContain('ORDER_SOURCE_MISSING');
+});
