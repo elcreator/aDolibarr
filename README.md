@@ -179,8 +179,11 @@ sends Dolibarr the `GET /status` of "Test connection" once, with `health.livenes
 (5 seconds) and no retry. If Dolibarr answers, even with an error such as 401 or a bare 500, the
 timeout is an error of this order: a plain retry that uses up an attempt and goes dead with its
 code in the end, while the next attempt still adopts an order that was stored by `ref_ext`. If it
-does not answer, or answers 502, 503 or 504, the consumer pauses as above. The worker reuses the
-answer for `health.liveness_ttl` (60 seconds), so a run of timed-out orders checks once.
+does not answer, or answers 502, 503 or 504, the consumer pauses as above. By default every such
+timeout gets its own check (`health.liveness_ttl` is 0), so an outage that starts right after a
+good answer still pauses without using up an attempt. A positive `health.liveness_ttl` reuses the
+answer for that many seconds and saves requests, at the cost that a timeout inside that window
+uses up an attempt.
 Connection failures, 502, 503, 504 and a `Retry-After` pause without this check.
 
 Errors of one order stay plain retries that use up attempts, so they never stop other orders:
