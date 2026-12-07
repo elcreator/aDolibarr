@@ -88,6 +88,15 @@ final readonly class OrderExportSettings
         );
     }
 
+    /**
+     * @param array<string, mixed> $config `cms.settings.aDolibarr`
+     * @param array<string, mixed> $connectionConfig the connection's config; its sections override the package's
+     */
+    public static function forConnection(array $config, array $connectionConfig): self
+    {
+        return self::fromConfig(array_replace_recursive($config, array_intersect_key($connectionConfig, array_flip(['sales_order', 'tax', 'currency', 'stock']))));
+    }
+
     /** The trigger in force for a payment method. */
     public function triggerFor(string $paymentMethod): string
     {

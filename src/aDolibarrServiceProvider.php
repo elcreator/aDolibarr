@@ -2,9 +2,7 @@
 
 namespace Elcreator\aDolibarr;
 
-use Elcreator\aDolibarr\Connection\ConnectionSettings;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
-use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
@@ -114,10 +112,8 @@ class aDolibarrServiceProvider extends ServiceProvider
     private function subscriber(Connection $connection, Container $app): ADolibarrSubscriber
     {
         $config = (array) $app['config']->get('cms.settings.' . self::NAME);
-        $connectionConfig = $connection->config();
-        $merged = array_replace_recursive($config, array_intersect_key($connectionConfig, array_flip(['sales_order', 'tax', 'currency', 'stock'])));
-        $scope = new SyncScope($connection->id(), $connection->environment(), (string) ($connectionConfig['site'] ?? $config['site'] ?? 'default'));
-        $settings = OrderExportSettings::fromConfig($merged);
+        $scope = SyncScope::forConnection($connection, $config);
+        $settings = OrderExportSettings::forConnection($config, $connection->config());
 
         $exporter = static function () use ($app, $connection, $config, $scope, $settings): OrderExporter {
             // aFina binds only the concrete adapter (and only when sCommerce is present), not the interface.
@@ -131,9 +127,7 @@ class aDolibarrServiceProvider extends ServiceProvider
                 throw new SyncFailure('ORDER_SOURCE_MISSING', 'No order source is available. Install or enable an order source such as sCommerce, then redeliver.');
             }
 
-            $env = (string) ($connection->config()['api_key_env'] ?? '');
-            $apiKey = $env !== '' ? (string) getenv($env) : (string) ($app->make(ConnectionRepository::class)->credentials($connection->id())['api_key'] ?? '');
-            $client = new DolibarrClient(ConnectionSettings::fromArray($connection->config(), (array) ($config['client'] ?? [])), $apiKey, $app->make(Factory::class));
+            $client = $app->make(DolibarrConnector::class)->client($connection);
             $shop = $app->make($shopId);
             $products = $app->bound(ProductProviderInterface::class) ? $app->make(ProductProviderInterface::class) : $shop;
             $references = $app->make(ExternalReferenceRepository::class);
@@ -153,5 +147,23 @@ class aDolibarrServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->registerMcpTools();
+    }
+
+    /**
+     * Offers the `adolibarr.*` tools to AI agents when eMCP (evolution-cms/emcp) is installed. A soft
+     * dependency: the tool classes extend Laravel MCP's Tool, which exists only alongside eMCP.
+     */
+    private function registerMcpTools(): void
+    {
+        $registry = 'EvolutionCMS\eMCP\Services\ToolRegistry';
+
+        if (!(bool) $this->app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true)
+            || !interface_exists('EvolutionCMS\eMCP\Contracts\ToolProvider') || !class_exists($registry)) {
+            return;
+        }
+
+        \Elcreator\aFina\Mcp\Compat::ensure();
+        $this->app->make($registry)->register(new Mcp\ToolProvider());
     }
 }

@@ -86,4 +86,11 @@ return [
         // Key of the warehouse mapping used to validate orders.
         'default_warehouse' => 'default',
     ],
+
+    // adolibarr.* tools for AI agents, offered only when eMCP is installed.
+    'mcp' => [
+        'enabled' => (bool) env('ADOLIBARR_MCP_ENABLE', true),
+        // eMCP server handle; empty uses aFina's (cms.settings.aFina.mcp.server, default content).
+        'server' => '',
+    ],
 ];

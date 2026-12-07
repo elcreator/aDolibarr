@@ -1,0 +1,126 @@
+---
+name: adolibarr
+description: Finds out why a paid Evolution CMS shop order is missing in Dolibarr and fixes the mapping that blocks it, through aDolibarr eMCP tools. Use when the owner says an order is not in Dolibarr, Dolibarr shows an error, or asks which products, payment methods or taxes still need a Dolibarr counterpart. Do NOT use for editing orders, products or Dolibarr data.
+version: "1.0.0"
+license: GPL-3.0-or-later
+compatibility: Evolution CMS 3.5.2+ with evolution-cms/emcp, elcreator/afina and elcreator/adolibarr installed; an MCP client connected to the site's eMCP server
+metadata:
+  tags:
+    - evolution-cms
+    - mcp
+    - dolibarr
+    - erp
+  package: elcreator/adolibarr
+---
+
+# aDolibarr via eMCP
+
+## Purpose
+
+aDolibarr exports paid shop orders to Dolibarr sales orders. An order is exported
+when its payment is captured and the order is fully paid. The export stops when
+Dolibarr is unreachable, a value has no Dolibarr counterpart (a product SKU, a
+payment method, a shipping method, a tax code), or the Dolibarr order was changed
+by hand. The tools show where an order stands and what blocks it, find the Dolibarr
+value, save the mapping and send the export again. They act as the manager who owns
+the eMCP token.
+
+## When to Use
+
+Use when the owner says an order is paid but not in Dolibarr, asks what Dolibarr
+still needs to be mapped, or wants to check the Dolibarr connection.
+
+Do NOT use for creating products, thirdparties or payment types in Dolibarr (the
+owner does that in Dolibarr), for editing shop orders, or for entering the API key
+(the owner does that on the aFina connection page; it never goes through MCP).
+
+## Prerequisites
+
+- `tools/list` contains `adolibarr.*` tools. Otherwise eMCP or aDolibarr is missing,
+  or the manager lacks `afina_view`.
+- Reading needs `afina_view`. Changes need `afina_manage`, eMCP write tools enabled
+  and the `mcp:write` scope.
+- The aFina skill and its `afina.*` tools cover deliveries and workers in general.
+
+## Instructions
+
+1. **The order first: `adolibarr.order`** `{"order": "1001"}`. Read `state`:
+   - `exported`: it is in Dolibarr; `dolibarr.ref` and `status_label` say where.
+   - `awaiting_full_payment`: only part is paid (for example a gift card); the
+     payment that completes it exports it. Nothing to fix.
+   - `pending`: queued; check again in a minute. If it stays, `afina.health` shows
+     whether the delivery worker runs.
+   - `retrying` or `failed`: read `deliveries[0]`: `error_code`, `mapping` and the
+     translated `remedy`. Quote the remedy to the owner. `retrying` with
+     `AWAITING_PAYMENT_RECORD` right after a payment is normal: the shop has not
+     recorded the payment yet, and the next attempt exports the order by itself.
+   - `conflict`: the Dolibarr order differs from the shop order (`export.conflict`:
+     `lines`, `thirdparty`, `ref_ext`). The owner adjusts it in Dolibarr, then step 5.
+   - `not_seen`: no payment of the order reached aDolibarr: it is unpaid, or
+     `afina.deliveries` `{"order": "1001"}` shows why.
+2. **A missing mapping** (`UNMAPPED_*`, `mapping` set): `adolibarr.unmapped` lists
+   every key the export waits for, with sample orders and the `lookup` type.
+3. **Find the Dolibarr value: `adolibarr.lookup`** with that type and part of the
+   SKU, code or name. At most 10 results, each `id`, `ref`, `label`. Show them to the
+   owner and let them choose; never guess between similar products.
+4. **Save it: `adolibarr.mapping.save`** with `domain`, `key`, `value` (the Dolibarr
+   `id`) and `reason`. Dead deliveries that failed on this key are sent again by
+   themselves (`requeued`). Replacing a mapping needs `expected_revision` from
+   `afina.mappings`.
+5. **Other causes, once fixed: `adolibarr.export.retry`** `{"order": "1001",
+   "reason": "..."}` sends the order's dead delivery again. It never creates a second
+   Dolibarr order. A delivery that is still retrying runs on its own schedule.
+6. **Check: `adolibarr.order`** again after a minute.
+7. **Every change needs `reason`**: the owner's words, kept in the audit trail.
+8. **Do not ask for secrets.** Never ask for the API key; never put one in a mapping
+   or reason. Answers never contain customer names, e-mails or addresses.
+
+## Mapping values
+
+| Domain | Key | Value |
+|---|---|---|
+| `product_sku` | shop SKU | Dolibarr product id (`lookup` `product`) |
+| `voucher_product` | gift card SKU or `*` | Dolibarr service id, or `{"id": 12, "vat_src_code": "MPV"}` with `json=true` |
+| `payment_method` | method code (`card`, `giftcard`, ...) | Dolibarr payment type id (`lookup` `payment_type`) |
+| `shipping_method` | shop delivery method | Dolibarr shipping method id (`lookup` `shipping_method`) |
+| `warehouse` | `default` | Dolibarr warehouse id (`lookup` `warehouse`) |
+| `tax_rate` | country ISO2 or `*` | percent, such as `20` |
+| `tax_code` | shop tax code | percent, or `{"rate": 10, "vat_src_code": "RED"}` with `json=true` |
+
+The shipping and adjustment lines use products by ref (`SHIPPING`, `ADJUSTMENT` by
+default): map them in `product_sku` with that ref as key.
+
+## Typical case: "The order is paid but not in Dolibarr"
+
+1. `adolibarr.order` `{"order": "1001"}`: `failed`, `UNMAPPED_PRODUCT`,
+   `mapping` `{"domain": "product_sku", "key": "MUG-RED"}`.
+2. `adolibarr.lookup` `{"type": "product", "query": "MUG"}`: the owner picks
+   `{"id": 17, "ref": "MUG-RED", "label": "Red mug"}`.
+3. `adolibarr.mapping.save` `{"domain": "product_sku", "key": "MUG-RED",
+   "value": "17", "reason": "Red mug is product 17 in Dolibarr"}`: `requeued: 1`.
+4. A minute later `adolibarr.order` `{"order": "1001"}`: `exported`.
+
+## Tools
+
+| Tool | Kind | Key arguments |
+|---|---|---|
+| `adolibarr.status` | read | `connection` |
+| `adolibarr.unmapped` | read | `connection` |
+| `adolibarr.lookup` | read | `type`*, `query`, `limit` (max 10), `connection` |
+| `adolibarr.order` | read | `order`*, `remote`, `connection` |
+| `adolibarr.mapping.save` | write | `domain`*, `key`*, `value`*, `json`, `expected_revision`, `reason`*, `connection` |
+| `adolibarr.export.retry` | write | `order`*, `reason`*, `connection` |
+
+`*` required. `connection` is needed only when the site has several Dolibarr
+connections; the answer then lists them.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No `adolibarr.*` tools | eMCP or aDolibarr missing, or no `afina_view` | Install, grant the permission |
+| `forbidden` | No `afina_manage`, or no manager identity | Ask the owner to grant it |
+| `adolibarr.status` `access.<domain>` `PERMISSION_DENIED` | The Dolibarr API user lacks that right | The owner grants it in Dolibarr |
+| `adolibarr.dolibarr_error` | Dolibarr refused the lookup (`dolibarr_code`) | Follow `remedy` |
+| `afina.conflict` on `mapping.save` | The mapping exists | Re-read `afina.mappings`, pass `expected_revision` |
+| `afina.conflict` on `export.retry` | Nothing dead to retry | Read `delivery` in the answer; wait or fix first |
