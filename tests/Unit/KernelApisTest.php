@@ -82,14 +82,34 @@ it('still finds the captures of a connection that is not registered now, such as
     expect(ADolibarrTool::operations()->order($this->args + ['order' => '1001'])['state'])->toBe('awaiting_full_payment');
 });
 
-it('reads the payload as an operator policy for the consumer shows it', function () {
-    adolibarrMcpDelivery(adolibarrMcpPublish('1001'), $this->consumer, ['status' => DeliveryStatus::DEAD, 'error_code' => 'UNMAPPED_PRODUCT',
+it('still shows the failed capture of an order when an operator policy strips the order link', function () {
+    $event = adolibarrMcpPublish('1001');
+    adolibarrMcpDelivery($event, $this->consumer, ['status' => DeliveryStatus::DEAD, 'error_code' => 'MINIMISATION_POLICY_MISSING',
+        'remedy' => 'aDolibarr::global.error_minimisation_policy_missing',
+        'last_error' => 'PermanentIntegrationException: MINIMISATION_POLICY_MISSING: the consumer received the observe-only view without the order link.']);
+    adolibarrMcpDelivery(adolibarrMcpPublish('1002'), $this->consumer, ['status' => DeliveryStatus::DEAD, 'error_code' => 'UNMAPPED_PRODUCT',
         'last_error' => 'UNMAPPED_PRODUCT: x [product_sku:A-1]']);
     $this->app['config']->set('cms.settings.aFina.minimisation.recipients', [$this->consumer => ['mode' => 'allowlist', 'allow' => ['/ledger_kind'], 'mask' => []]]);
 
-    // Without the order link the consumer cannot tell the order, and neither can the tools.
-    expect(ADolibarrTool::operations()->order($this->args + ['order' => '1001'])['state'])->toBe('not_seen')
+    $order = ADolibarrTool::operations()->order($this->args + ['order' => '1001']);
+
+    // Found through the order's payment, so kept although its payload, as the consumer saw it, names no order.
+    expect($order['state'])->toBe('failed')
+        ->and($order['deliveries'])->toHaveCount(1)
+        ->and($order['deliveries'][0])->toMatchArray(['event' => $event, 'error_code' => 'MINIMISATION_POLICY_MISSING'])
+        ->and($order['deliveries'][0]['remedy'])->not->toBeNull()
+        ->and(ADolibarrTool::operations()->exportRetry($this->args + ['order' => '1001', 'reason' => 'policy fixed'])['previous_error_code'])
+            ->toBe('MINIMISATION_POLICY_MISSING')
+        // The tools tell no more than the consumer could: no order ids from the stripped payload.
         ->and(ADolibarrTool::operations()->unmapped($this->args)['missing'][0]['orders'])->toBe([]);
+});
+
+it('leaves out a capture of an order payment whose allocations name only other orders', function () {
+    adolibarrMcpPublish('1001');
+    // The payment is now recorded for order 2002, but its capture allocates order 1001.
+    DB::table('afina_payments')->where('order_local_id', '1001')->update(['order_local_id' => '2002']);
+
+    expect(ADolibarrTool::operations()->order($this->args + ['order' => '2002'])['state'])->toBe('not_seen');
 });
 
 it('requeues on a saved mapping only the dead deliveries whose key matches exactly, whatever the database does with case', function () {

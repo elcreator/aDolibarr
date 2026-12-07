@@ -543,7 +543,10 @@ final class Operations
         if ($payments !== []) {
             $captures = $deliveries->list(new DeliveryFilter(consumerId: $consumer, eventType: PaymentCaptured::TYPE, entityType: PaymentCaptured::ENTITY,
                 entityIds: $payments, withPayload: true), 200);
-            $rows = array_values(array_filter($captures, static fn (DeliveryRecord $row) => in_array($orderId, self::orders($row->payload), true)));
+            // Already matched through the order's payments: one whose payload names no order (a policy without the
+            // order link, an unreadable event) stays, so its failure is seen.
+            $rows = array_values(array_filter($captures, static fn (DeliveryRecord $row) => ($orders = self::orders($row->payload)) === []
+                || in_array($orderId, $orders, true)));
         }
 
         if ($cancels) {
