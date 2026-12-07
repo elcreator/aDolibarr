@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\DolibarrOrderDraft;
 use Elcreator\aDolibarr\Orders\LineTax;
@@ -74,6 +75,9 @@ final class AdolibarrFakeDolibarr
     public ?Closure $onLookup = null;
     /** @var (Closure(string): mixed)|null answers every request while Dolibarr is down */
     public ?Closure $outage = null;
+    /** @var (Closure(): mixed)|null answers the liveness check instead of the recorded status */
+    public ?Closure $onStatus = null;
+    public int $statusChecks = 0;
     public int $requests = 0;
     public Factory $http;
 
@@ -87,12 +91,14 @@ final class AdolibarrFakeDolibarr
         $path = substr((string) parse_url($r->url(), PHP_URL_PATH), strlen('/api/index.php/'));
         $route = $r->method() . ' ' . $path;
         $this->requests++;
+        $this->statusChecks += $route === 'GET status' ? 1 : 0;
 
         if ($this->outage !== null) {
             return ($this->outage)($route);
         }
 
         return match (true) {
+            $route === 'GET status' => $this->onStatus !== null ? ($this->onStatus)() : adolibarrReplay('status'),
             $route === 'GET products/ref/DEMO-SKU-1' => adolibarrReplay('product-by-ref'),
             $route === 'GET products/ref/DEMO-SKU-2' => adolibarrReplay($this->sku2Linked ? 'product-by-ref-demo-sku-2' : 'product-by-ref-not-found'),
             $route === 'GET products/ref/SHIPPING' => adolibarrReplay('product-by-ref-shipping'),
@@ -308,7 +314,7 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
     $exporter = new OrderExporter($client, $shop, new CustomerSync($client, $references, $runner, $scope, 'test-hmac-key'), $builder, $references, $runner, $scope, $settings);
 
     return (object) [
-        'subscriber' => new ADolibarrSubscriber($exporter, $scope, $settings),
+        'subscriber' => new ADolibarrSubscriber($exporter, $scope, $settings, new Liveness(fn () => adolibarrClient($dolibarr->http, ['read_retries' => 0]))),
         'builder' => $builder,
         'mappings' => $mappings,
         'shop' => $shop,
@@ -668,7 +674,15 @@ it('maps export failures to retryable and permanent delivery errors', function (
     'Dolibarr cannot be reached' => [fn ($s, $d) => $d->outage = fn () => throw new ConnectionException('cURL error 7: connection refused'), ServiceUnavailableException::class, 'CONNECTION_UNREACHABLE'],
     'Dolibarr does not answer in time' => [fn ($s, $d) => $d->outage = fn () => throw new ConnectionException('cURL error 28: Operation timed out'), ServiceUnavailableException::class, 'TIMEOUT'],
     'a proxy answers 502' => [fn ($s, $d) => $d->outage = fn () => Factory::response('<html>Bad gateway</html>', 502), ServiceUnavailableException::class, 'SERVER_ERROR'],
-    'the create times out' => [fn ($s, $d) => $d->onCreate = fn () => throw new ConnectionException('cURL error 28: Operation timed out'), ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
+    'the create times out while Dolibarr answers' => [fn ($s, $d) => $d->onCreate = fn () => throw new ConnectionException('cURL error 28: Operation timed out'), RetryableIntegrationException::class, 'OPERATION_UNKNOWN'],
+    'the create times out and so does the status check' => [function ($s, $d) {
+        $d->onCreate = $d->onStatus = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
+    }, ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
+    'a read times out while Dolibarr answers' => [fn ($s, $d) => $d->onLookup = fn () => throw new ConnectionException('cURL error 28: Operation timed out'), RetryableIntegrationException::class, 'TIMEOUT'],
+    'a read times out and the status check gets a 503' => [function ($s, $d) {
+        $d->onLookup = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
+        $d->onStatus = fn () => Factory::response('', 503);
+    }, ServiceUnavailableException::class, 'TIMEOUT'],
     'the create meets a 503' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('', 503), ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
     'rate limited with Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429, ['Retry-After' => '30']), ServiceUnavailableException::class, 'RATE_LIMITED'],
     'rate limited without Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429), RetryableIntegrationException::class, 'RATE_LIMITED'],
@@ -1253,6 +1267,8 @@ it('waits for Dolibarr when the create is cut off and its proof meets the outage
 
         throw new ConnectionException('cURL error 28: Operation timed out');
     };
+    // Dolibarr does not answer its status check either: it is down, not stuck on this order.
+    $dolibarr->onStatus = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
     $stack = adolibarrOrderStack($dolibarr);
     $registry = new SubscriptionRegistry();
     $config = new Repository();
@@ -1263,6 +1279,8 @@ it('waits for Dolibarr when the create is cut off and its proof meets the outage
     (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
     $worker->run();
     expect(DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('error_code'))->toBe('OPERATION_UNKNOWN')
+        ->and((int) DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('attempts'))->toBe(0)
+        ->and($dolibarr->statusChecks)->toBe(1)
         ->and(adolibarrPause($consumer)->paused_at)->not->toBeNull();
 
     // Only the ref_ext check is down at the probe: the order cannot be proven, the delivery keeps waiting.
@@ -1298,4 +1316,116 @@ it('keeps errors of one order as plain retries that use attempts and never pause
     expect($delivery->error_code)->toBe('UNMAPPED_PRODUCT')
         ->and((int) $delivery->attempts)->toBe(1)
         ->and($pause === null || $pause->paused_at === null)->toBeTrue();
+});
+
+it('retries an order whose create always times out while Dolibarr answers, until it is dead, and never pauses the consumer', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->onCreate = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $worker = adolibarrOutageWorker($registry, $config, 2);
+    $consumer = $stack->subscriber->id();
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $worker->run();
+
+    $delivery = DB::table('afina_deliveries')->where('consumer_id', $consumer)->first();
+    $pause = adolibarrPause($consumer);
+    expect($delivery->status)->toBe(DeliveryStatus::RETRY)
+        ->and((int) $delivery->attempts)->toBe(1)
+        ->and($delivery->error_code)->toBe('OPERATION_UNKNOWN')
+        ->and($delivery->last_error)->not->toContain('ServiceUnavailableException')
+        ->and($dolibarr->statusChecks)->toBe(1)
+        ->and($pause === null || $pause->paused_at === null)->toBeTrue();
+
+    // The next attempt proves the first create absent by ref_ext, sends it again and meets the same timeout.
+    Carbon::setTestNow(Carbon::now()->addHours(2));
+    $worker->run();
+
+    $delivery = DB::table('afina_deliveries')->where('consumer_id', $consumer)->first();
+    $pause = adolibarrPause($consumer);
+    expect($delivery->status)->toBe(DeliveryStatus::DEAD)
+        ->and((int) $delivery->attempts)->toBe(2)
+        ->and($delivery->error_code)->toBe('OPERATION_UNKNOWN')
+        ->and($delivery->last_error)->toContain('Dolibarr answers its status check')
+        ->and($dolibarr->statusChecks)->toBe(2)
+        ->and($pause === null || $pause->paused_at === null)->toBeTrue();
+});
+
+it('adopts by ref_ext the order whose create timed out while Dolibarr answered', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    // Dolibarr stores the order but the answer comes too late.
+    $dolibarr->onCreate = function () use ($dolibarr) {
+        $dolibarr->creates++;
+        $dolibarr->exists = true;
+
+        throw new ConnectionException('cURL error 28: Operation timed out');
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository();
+    $stack->subscriber->register($registry, $config);
+    $worker = adolibarrOutageWorker($registry, $config, 5);
+    $consumer = $stack->subscriber->id();
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrCapture());
+    $worker->run();
+    $pause = adolibarrPause($consumer);
+    expect((int) DB::table('afina_deliveries')->where('consumer_id', $consumer)->value('attempts'))->toBe(1)
+        ->and($pause === null || $pause->paused_at === null)->toBeTrue();
+
+    $dolibarr->onCreate = null;
+    Carbon::setTestNow(Carbon::now()->addHours(2));
+
+    expect($worker->run()->succeeded)->toBe(1)
+        ->and($dolibarr->creates)->toBe(1)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
+});
+
+it('checks the status once for several timeouts of one subscriber, and again after the cache expires', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->onLookup = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
+    $stack = adolibarrOrderStack($dolibarr);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    foreach (range(1, 3) as $try) {
+        expect(adolibarrCaught(fn () => $stack->subscriber->handle($event))::class)->toBe(RetryableIntegrationException::class);
+    }
+
+    expect($dolibarr->statusChecks)->toBe(1);
+
+    // Dolibarr went down meanwhile: the cached answer expires and the next timeout pauses.
+    $dolibarr->onStatus = fn () => throw new ConnectionException('cURL error 28: Operation timed out');
+    Carbon::setTestNow(Carbon::now()->addSeconds(61));
+
+    expect(adolibarrCaught(fn () => $stack->subscriber->handle($event))::class)->toBe(ServiceUnavailableException::class)
+        ->and($dolibarr->statusChecks)->toBe(2);
+});
+
+it('pauses on connection failures and 502, 503 and 504 without a status check', function (Closure $arrange, string $code) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $arrange($dolibarr);
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())));
+
+    expect($e::class)->toBe(ServiceUnavailableException::class)
+        ->and($e->getMessage())->toStartWith($code . ':')
+        ->and($dolibarr->statusChecks)->toBe(0);
+})->with([
+    'unreachable' => [fn ($d) => $d->outage = fn () => throw new ConnectionException('cURL error 7: connection refused'), 'CONNECTION_UNREACHABLE'],
+    '502' => [fn ($d) => $d->outage = fn () => Factory::response('', 502), 'SERVER_ERROR'],
+    '503' => [fn ($d) => $d->outage = fn () => Factory::response('', 503), 'SERVER_ERROR'],
+    '504' => [fn ($d) => $d->outage = fn () => Factory::response('', 504), 'SERVER_ERROR'],
+    'the create meets a 504' => [fn ($d) => $d->onCreate = fn () => Factory::response('', 504), 'OPERATION_UNKNOWN'],
+    'the lookup is rate limited with Retry-After' => [fn ($d) => $d->onLookup = fn () => Factory::response('', 429, ['Retry-After' => '30']), 'RATE_LIMITED'],
+]);
+
+it('keeps every timeout an outage without a liveness check, as before', function () {
+    $subscriber = new ADolibarrSubscriber(fn () => throw new SyncFailure('OPERATION_UNKNOWN', 'The order creation has no confirmed outcome yet.', true, null, true, null, 'TIMEOUT'),
+        new SyncScope(ADOLIBARR_OCONN), OrderExportSettings::fromConfig([]));
+
+    expect(adolibarrCaught(fn () => $subscriber->handle(adolibarrView(adolibarrCapture(), $subscriber->id())))::class)->toBe(ServiceUnavailableException::class);
 });

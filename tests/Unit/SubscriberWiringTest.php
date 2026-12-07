@@ -196,3 +196,38 @@ it('builds the order with the bound order details reader', function () {
 
     expect(adolibarrCaught(fn () => $subscriber->handle($view))->getMessage())->toBe('details read for order 1001');
 });
+
+it('checks the status with a short single attempt before a timeout pauses the wired consumer', function (bool $statusAnswers, string $class) {
+    adolibarrConnect($this->connections, 'acme');
+    $this->app['config']->set('cms.settings.aDolibarr.health.liveness_timeout', 3);
+    $this->app['config']->set('cms.settings.aDolibarr.client.read_retries', 0);
+    $shop = new AdolibarrFakeShop();
+    $shop->orders['1001'] = adolibarrOrder();
+    $this->app->instance(Elcreator\aFina\Commerce\OrderProviderInterface::class, $shop);
+    $this->app->instance(Elcreator\aFina\Operations\OperationRunner::class, new Elcreator\aFina\Operations\DatabaseOperationRunner(60));
+    $status = 0;
+    $this->app->instance(Illuminate\Http\Client\Factory::class, adolibarrHttp(['*' => function (Illuminate\Http\Client\Request $r) use ($statusAnswers, &$status) {
+        if (str_ends_with((string) parse_url($r->url(), PHP_URL_PATH), '/status')) {
+            $status++;
+
+            if ($statusAnswers) {
+                return adolibarrReplay('status');
+            }
+        }
+
+        throw new Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out');
+    }]));
+    [$subscriber, $view] = adolibarrWiredDelivery($this->app);
+
+    $e = adolibarrCaught(fn () => $subscriber->handle($view));
+    $client = (fn () => $this->client)->call((fn () => $this->liveness)->call($subscriber))();
+    $settings = (fn () => $this->settings)->call($client);
+
+    expect($e::class)->toBe($class)
+        ->and($status)->toBe(1)
+        ->and($settings->timeout)->toBe(3)
+        ->and($settings->connectTimeout)->toBe(3);
+})->with([
+    'Dolibarr answers' => [true, Elcreator\aFina\Delivery\RetryableIntegrationException::class],
+    'Dolibarr is down' => [false, Elcreator\aFina\Delivery\ServiceUnavailableException::class],
+]);

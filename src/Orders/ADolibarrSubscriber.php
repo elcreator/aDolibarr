@@ -2,6 +2,7 @@
 
 namespace Elcreator\aDolibarr\Orders;
 
+use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aDolibarr\Sync\SyncScope;
@@ -50,11 +51,15 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
 
     private ?OrderExporter $built = null;
 
-    /** @param OrderExporter|\Closure(): OrderExporter $exporter a closure builds it on first use */
+    /**
+     * @param OrderExporter|\Closure(): OrderExporter $exporter a closure builds it on first use
+     * @param ?Liveness $liveness confirms a timeout as an outage; without it every timeout is one
+     */
     public function __construct(
         private OrderExporter|\Closure $exporter,
         private SyncScope $scope,
         private OrderExportSettings $settings,
+        private ?Liveness $liveness = null,
     ) {
     }
 
@@ -131,10 +136,14 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             try {
                 $exports[] = $this->exporter()->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
             } catch (SyncFailure $e) {
-                throw self::integrationError($e->errorCode, $e->getMessage(), $e->retryable, $e->messageKey(), $e->mappingKey, $e, $e->serviceDown, $e->retryAfter);
+                [$down, $message] = $this->outage($e->serviceDown, $e->outageCode, $e->getMessage());
+
+                throw self::integrationError($e->errorCode, $message, $e->retryable, $e->messageKey(), $e->mappingKey, $e, $down, $e->retryAfter);
             } catch (DolibarrException $e) {
-                throw self::integrationError($e->errorCode, $e->getMessage(), in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e,
-                    $e->serviceDown(), $e->retryAfter);
+                [$down, $message] = $this->outage($e->serviceDown(), $e->errorCode, $e->getMessage());
+
+                throw self::integrationError($e->errorCode, $message, in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e,
+                    $down, $e->retryAfter);
             }
         }
 
@@ -146,6 +155,23 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         }
 
         return DeliveryOutcome::succeeded(['exports' => $exports]);
+    }
+
+    /**
+     * Whether a failure is Dolibarr being down. A timeout alone cannot tell a hung Dolibarr from
+     * one order it cannot finish in time, and an outage wait is free forever, so such an order
+     * would keep the consumer paused for good: when Dolibarr answers its status check, the
+     * timeout is an error of this order and uses up an attempt (ref_ext still proves the write).
+     *
+     * @return array{0: bool, 1: string} whether it is an outage, and the message
+     */
+    private function outage(bool $serviceDown, ?string $cause, string $message): array
+    {
+        if (!$serviceDown || $cause !== 'TIMEOUT' || $this->liveness === null || !$this->liveness->alive()) {
+            return [$serviceDown, $message];
+        }
+
+        return [false, $message . ' Dolibarr answers its status check, so only this order is retried.'];
     }
 
     /** Whether the shop ledger consumer still has this event to record. */

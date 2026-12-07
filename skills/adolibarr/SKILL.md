@@ -53,7 +53,9 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
    - `paused`: Dolibarr is down (`pause.reason`, `deliveries[0].error_code` such as
      `CONNECTION_UNREACHABLE` or `TIMEOUT`). No attempts are used up; aFina probes
      Dolibarr at `pause.next_probe_at` and exports by itself once it answers. Tell the
-     owner to bring Dolibarr back; nothing to map or retry.
+     owner to bring Dolibarr back; nothing to map or retry. A `TIMEOUT` or
+     `OPERATION_UNKNOWN` while Dolibarr still answers its status check is no pause:
+     it is `retrying` or `failed` for that one order.
    - `retrying` or `failed`: read `deliveries[0]`: `error_code`, `mapping` and the
      translated `remedy`. Quote the remedy to the owner. `retrying` with
      `AWAITING_PAYMENT_RECORD` right after a payment is normal: the shop has not
@@ -126,6 +128,7 @@ connections; the answer then lists them.
 | `forbidden` | No `afina_manage`, or no manager identity | Ask the owner to grant it |
 | `adolibarr.status` `access.<domain>` `PERMISSION_DENIED` | The Dolibarr API user lacks that right | The owner grants it in Dolibarr |
 | `adolibarr.status` `consumer.pause.paused` true | Dolibarr was down at the last attempt | Bring Dolibarr back; the next probe resumes the export (or Resume in the aFina Consumers tab) |
+| One order `failed` with `TIMEOUT` or `OPERATION_UNKNOWN`, others export | Dolibarr is up but did not finish this order in time | The owner checks the order and the Dolibarr server load, then step 5; an order Dolibarr did store is adopted, not created twice |
 | `adolibarr.dolibarr_error` | Dolibarr refused the lookup (`dolibarr_code`) | Follow `remedy` |
 | `afina.conflict` on `mapping.save` | The mapping exists | Re-read `afina.mappings`, pass `expected_revision` |
 | `afina.conflict` on `export.retry` | Nothing dead to retry | Read `delivery` in the answer; wait or fix first |

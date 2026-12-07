@@ -30,7 +30,8 @@ final class DolibarrException extends \RuntimeException
     /**
      * Whether Dolibarr as a whole is down, so the consumer pauses instead of spending attempts.
      * A bare 500 stays an error of this request: Dolibarr answers 500 for one order it cannot
-     * store, and a pause would retry that order forever without spending attempts.
+     * store, and a pause would retry that order forever without spending attempts. A TIMEOUT is
+     * only presumed down: the order subscriber confirms it with a status check first.
      */
     public function serviceDown(): bool
     {

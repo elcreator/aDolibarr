@@ -29,6 +29,11 @@ return [
     'health' => [
         // Whole "Test connection" budget, in seconds.
         'budget' => 5,
+        // Before a timeout pauses the order export, GET /status with this timeout (seconds) checks
+        // that Dolibarr is down; if it answers, only that order is retried.
+        'liveness_timeout' => 5,
+        // How long a worker reuses that answer, in seconds.
+        'liveness_ttl' => 60,
     ],
 
     // Sales order export (EVO order -> Dolibarr order).
