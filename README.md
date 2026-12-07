@@ -133,6 +133,21 @@ cause is fixed: the delivery fails and is redelivered. An order that changes, or
 while the create is unresolved waits for that attempt, then Dolibarr is asked by `ref_ext` and the
 current order is exported or adopted and verified.
 
+## Dolibarr outages
+
+When Dolibarr itself is down, the delivery throws aFina's `ServiceUnavailableException`: it waits
+without using up an attempt and the consumer pauses at once. aFina then sends one probe delivery
+every `delivery.pause.probe_minutes` (5 by default) and lifts the pause on the first success, or at
+once on a Resume in the aFina Consumers tab. Dolibarr counts as down when it cannot be reached
+(`CONNECTION_UNREACHABLE`), does not answer in time (`TIMEOUT`), a proxy or Dolibarr answers 502, 503
+or 504 (`SERVER_ERROR`), or it limits the rate with a `Retry-After` (`RATE_LIMITED`). A write that
+was cut off by the outage (`OPERATION_UNKNOWN`) waits the same way and is proven by `ref_ext` once
+Dolibarr is back.
+
+Errors of one order stay plain retries that use up attempts, so they never stop other orders:
+`AWAITING_PAYMENT_RECORD`, `UNMAPPED_*`, `INVALID_RESPONSE`, a `RATE_LIMITED` without `Retry-After`
+and a bare 500, which Dolibarr answers for one order it cannot store.
+
 ## MCP tools
 
 With eMCP (`evolution-cms/emcp`) installed, aDolibarr offers `adolibarr.*` tools to AI agents on
@@ -142,10 +157,10 @@ loaded. The tools act as the manager who owns the eMCP token and use the aFina p
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
-| `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's deliveries by status and the export settings |
+| `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's pause (paused while Dolibarr is down, reason, next probe) and deliveries by status, and the export settings |
 | `adolibarr.unmapped` | read, `afina_view` | Mappings the export waits for (products, gift cards, payment and shipping methods, taxes, warehouse) with counts, sample order ids and the lookup type |
 | `adolibarr.lookup` | read, `afina_view` | Up to 10 Dolibarr products, thirdparties, bank accounts, payment types, shipping methods or warehouses: id, ref and label |
-| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, conflict, failed, retrying, pending, `awaiting_full_payment` or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its deliveries |
+| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, conflict, failed, paused (Dolibarr down, with the next probe), retrying, pending, `awaiting_full_payment` or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its deliveries |
 | `adolibarr.mapping.save` | write, `afina_manage` | Saves a mapping through aFina (revision check, audit); dead deliveries that failed on that key are redelivered |
 | `adolibarr.export.retry` | write, `afina_manage` | Redelivers the order's latest dead delivery; anything else is answered as it is |
 

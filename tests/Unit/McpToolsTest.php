@@ -129,6 +129,7 @@ it('reports the connection, a live Dolibarr check with the access per domain, th
         ->and($status['data']['dolibarr']['access']['customer'])->toBe(['status' => 'fail', 'code' => 'PERMISSION_DENIED', 'remedy' => 'The API user has no right for this resource.'])
         ->and($status['data']['dolibarr']['access']['product']['status'])->toBe('ok')
         ->and($status['data']['consumer'])->toBe(['id' => $this->consumer, 'registered' => true,
+            'pause' => ['paused' => false, 'reason' => null, 'paused_at' => null, 'next_probe_at' => null, 'waits' => 0],
             'deliveries' => ['queued' => 0, 'running' => 0, 'retry' => 2, 'dead' => 3, 'succeeded' => 0]])
         ->and($status['data']['export'])->toMatchArray(['paid_statuses' => [3], 'auto_validate' => true, 'tax_mode' => 'mapping', 'currency' => 'EUR'])
         ->and($status['json'])->not->toContain(ADOLIBARR_MCP_MARKER);
@@ -426,4 +427,26 @@ it('answers a refusal as a ToolError result an agent can branch on', function ()
     $result = adolibarrMcpCall(Tools\ExportRetryTool::class, ['order' => '1001', 'reason' => 'x']);
 
     expect($result['data'])->toBe(['ok' => false, 'error' => 'forbidden', 'message' => 'The manager lacks the permission afina_manage.', 'status' => 403]);
+});
+
+it('shows the consumer paused while Dolibarr is down, in the status and as the order state with the next probe', function () {
+    adolibarrMcpDelivery(adolibarrMcpPublish('1008'), $this->consumer, ['status' => DeliveryStatus::RETRY, 'attempts' => 0, 'error_code' => 'CONNECTION_UNREACHABLE',
+        'last_error' => 'ServiceUnavailableException: CONNECTION_UNREACHABLE: Dolibarr cannot be reached.', 'next_at' => Carbon::now()->addMinutes(5)]);
+    DB::table('afina_consumer_pauses')->insert(['consumer_id' => $this->consumer, 'waits' => 1, 'reason' => 'inactive',
+        'paused_at' => Carbon::parse('2026-12-06 10:00:00'), 'probe_at' => Carbon::parse('2026-12-06 10:05:00'), 'updated_at' => Carbon::now()]);
+
+    $status = ADolibarrTool::operations()->status($this->args);
+    $order = adolibarrMcpCall(Tools\OrderTool::class, $this->args + ['order' => '1008']);
+
+    expect($status['consumer']['pause'])->toBe(['paused' => true, 'reason' => 'inactive', 'paused_at' => '2026-12-06T10:00:00.000Z',
+        'next_probe_at' => '2026-12-06T10:05:00.000Z', 'waits' => 1])
+        ->and($order['data']['state'])->toBe('paused')
+        ->and($order['data']['pause'])->toMatchArray(['paused' => true, 'next_probe_at' => '2026-12-06T10:05:00.000Z'])
+        ->and($order['data']['deliveries'][0])->toMatchArray(['status' => 'retry', 'attempts' => 0, 'error_code' => 'CONNECTION_UNREACHABLE']);
+
+    // Back up: the pause is lifted and the order reads as retrying on its own schedule again.
+    DB::table('afina_consumer_pauses')->where('consumer_id', $this->consumer)->update(['paused_at' => null, 'probe_at' => null, 'waits' => 0]);
+
+    expect(ADolibarrTool::operations()->order($this->args + ['order' => '1008']))->toMatchArray(['state' => 'retrying', 'pause' => null])
+        ->and(ADolibarrTool::operations()->status($this->args)['consumer']['pause']['paused'])->toBeFalse();
 });

@@ -178,7 +178,22 @@ final class DolibarrClient
             return new DolibarrResponse($status, $data, $ms);
         }
 
-        throw new DolibarrException($this->codeFor($status), $this->scrub("{$method} {$path}: HTTP {$status}" . $this->detail($response)), $status);
+        throw new DolibarrException($this->codeFor($status), $this->scrub("{$method} {$path}: HTTP {$status}" . $this->detail($response)), $status,
+            in_array($status, [429, 503], true) ? self::retryAfter($response->header('Retry-After')) : null);
+    }
+
+    /** Seconds from a Retry-After header (seconds or an HTTP date), at most a day; null without a usable one. */
+    private static function retryAfter(string $header): ?int
+    {
+        $header = trim($header);
+
+        if ($header === '') {
+            return null;
+        }
+
+        $seconds = ctype_digit($header) ? (int) $header : (($at = strtotime($header)) === false ? null : $at - time());
+
+        return $seconds === null ? null : max(0, min(86400, $seconds));
     }
 
     private function codeFor(int $status): string

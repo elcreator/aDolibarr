@@ -232,3 +232,29 @@ it('parses the recorded wrapped products list', function () {
     // The replay serves the same page every time: page_count 3 means three pages were read.
     expect($rows)->toHaveCount(3)->and($rows[0])->toHaveKey('ref');
 });
+
+it('tells Dolibarr being down from an error of one request, with the Retry-After it sent', function (Closure $answer, string $code, bool $down, ?int $retryAfter) {
+    $http = adolibarrHttp(['*' => $answer]);
+
+    try {
+        adolibarrClient($http, ['read_retries' => 0])->request('POST', 'orders', [], ['socid' => 1]);
+        $this->fail('expected an exception');
+    } catch (DolibarrException $e) {
+        expect($e->errorCode)->toBe($code)
+            ->and($e->serviceDown())->toBe($down)
+            ->and($e->retryAfter === null)->toBe($retryAfter === null)
+            ->and(abs((int) $e->retryAfter - (int) $retryAfter))->toBeLessThanOrEqual(2); // an HTTP date is read against the clock
+    }
+})->with([
+    'unreachable' => [fn () => throw new ConnectionException('cURL error 7: connection refused'), 'CONNECTION_UNREACHABLE', true, null],
+    'timeout' => [fn () => throw new ConnectionException('cURL error 28: Operation timed out'), 'TIMEOUT', true, null],
+    'bad gateway' => [fn () => Factory::response('<html>502</html>', 502), 'SERVER_ERROR', true, null],
+    'unavailable with Retry-After' => [fn () => Factory::response('', 503, ['Retry-After' => '120']), 'SERVER_ERROR', true, 120],
+    'gateway timeout' => [fn () => Factory::response('', 504), 'SERVER_ERROR', true, null],
+    'rate limited with Retry-After' => [fn () => Factory::response('', 429, ['Retry-After' => '30']), 'RATE_LIMITED', true, 30],
+    'rate limited with a date' => [fn () => Factory::response('', 429, ['Retry-After' => gmdate('D, d M Y H:i:s', time() + 3600) . ' GMT']), 'RATE_LIMITED', true, 3600],
+    'rate limited without Retry-After' => [fn () => Factory::response('', 429), 'RATE_LIMITED', false, null],
+    'bare 500 for this order' => [fn () => Factory::response('{"error":{"code":500,"message":"Error when creating order"}}', 500), 'SERVER_ERROR', false, null],
+    'refused' => [fn () => Factory::response('{"error":{"code":400,"message":"socid field missing"}}', 400), 'VALIDATION', false, null],
+    'TLS' => [fn () => throw new ConnectionException('cURL error 60: SSL certificate problem'), 'TLS_ERROR', false, null],
+]);
