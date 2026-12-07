@@ -49,10 +49,10 @@ return ['currency' => ['main' => 'EUR']];
 
 ## Order lines
 
-The Dolibarr order lists the lines in the shop's order: items, then a price adjustment line if the
+The Dolibarr order lists the lines in the shop's order: items, then price adjustment lines if the
 total disagrees, then the shipping line last. `ref_client` ("Ref. customer") is the shop's order
-number, for example `DEMO-1001`, when it is known (see the end of [Taxes](#taxes)); the `{reference}`
-note placeholder uses it too. The shop order id stays in
+number from the order snapshot (`reference`, for example `DEMO-1001`), or the order id when the shop
+stored none; the `{reference}` note placeholder uses it too. The shop order id stays in
 `ref_ext` (`evo:<site>:order:<id>`), and only `ref_ext` is used to find an order that was already
 exported, so repeating an export never creates a second order.
 
@@ -64,7 +64,8 @@ aDolibarr does not compute taxes. It sends the rate and code the shop stored, or
 | --- | --- |
 | Item with a shop tax code | the `tax_code` mapping of the code: a rate (`10`) or `{"rate": 10, "vat_src_code": "RED"}`. `vat_src_code` is the Dolibarr VAT code. Without a mapping, the shop rate is sent without a VAT code; without a rate either, `UNMAPPED_TAX_CODE`. |
 | Item with a shop rate only | that rate, `0` included |
-| Item without tax data, adjustment | the order rate: `tax_rate` mapping of the delivery country (ISO2), then `*` |
+| Item without tax data | the order rate: `tax_rate` mapping of the delivery country (ISO2), then `*` |
+| Price adjustment | the rate of the items it adjusts. Items at several rates get one adjustment line per rate (and VAT code), the difference split by the items' gross at each rate; gift cards and shipping do not count. Without items, the order rate. |
 | Shipping | the shop's shipping tax rate, else the order rate |
 | Gift card (see below) | `0`, with the VAT code of its `voucher_product` mapping |
 
@@ -75,13 +76,15 @@ say whether its price includes tax; otherwise `tax.prices_include_tax` applies. 
 When the shop stored the tax of a line or its order totals, aDolibarr compares them with the
 tax Dolibarr will compute from the lines it sends. A difference larger than rounding (one cent
 per line, at least `sales_order.total_tolerance`) stops the export: `ORDER_TAX_MISMATCH` for a
-tax amount, `ORDER_TOTAL_MISMATCH` for the grand total. The price adjustment line never covers it.
+tax amount, `ORDER_TOTAL_MISMATCH` for the grand total. Price adjustment lines never cover it.
 Fix the mapping or the order, then redeliver.
 
-Line tax data, order totals, the order number and the voucher flag are not yet part of the
-aFina order snapshot. Until they are, every line uses the order rate, totals are not checked
-and `ref_client` is the order id. A site can provide them by binding an
-`Elcreator\aDolibarr\Orders\OrderDetailsReader` in the container.
+Line tax data (`tax_rate`, `tax_code`, `tax_amount`, `prices_include_tax`), the order totals and
+the order number come from the aFina order snapshot (aFina "Order snapshot fields"). A line or
+order without them falls back as in the table. The snapshot has no voucher flag, so gift cards
+are configured by SKU (below). A site can override any part by binding an
+`Elcreator\aDolibarr\Orders\OrderDetailsReader` in the container: every part it returns
+replaces the snapshot's, and the voucher line indexes it returns add to `voucher_skus`.
 
 ## Gift cards (multi-purpose vouchers)
 
@@ -102,10 +105,26 @@ accountant sets the product's accounting account (for example a customer advance
 other liabilities account) in Dolibarr. Single-purpose vouchers (one kind of goods, VAT known at
 sale) are ordinary products: leave them out of `voucher_skus`.
 
-Paying an order with a gift card is a payment of that order, not a discount. aVoucher's payment
-method is named `giftcard`. Map the method code its captures carry like any other payment method,
-for example a `payment_method` mapping `giftcard` to a Dolibarr payment type (for example a "Gift card" entry in the payment types
-dictionary). The VAT on the goods is on their own lines, as usual.
+Paying an order with a gift card is a payment of that order, not a discount. The gift card is an
+aFina internal payment source: its captures are `PaymentCaptured` events with `provider` set to
+the source id, no provider account and no connection, and the method code `giftcard`. Map that
+method code like any other payment method, a `payment_method` mapping `giftcard` to a Dolibarr
+payment type id (for example a "Gift card" entry you add to the payment types dictionary).
+Without it the export waits with `UNMAPPED_PAYMENT_METHOD`. The VAT on the goods is on their own
+lines, as usual.
+
+## Paid orders only
+
+An order is exported only once it is fully paid: its payment status in the snapshot is one of
+`sales_order.paid_statuses` (sCommerce `3`, paid). A capture that leaves it partly paid, such as a
+gift card covering part of the total, succeeds without an export (receipt `skipped:
+awaiting_full_payment`) and makes no Dolibarr call. The capture that completes the payment exports
+the order, with that capture's payment method as the Dolibarr payment type.
+
+The shop learns about a capture from the same event, through aFina's sCommerce ledger consumer.
+While that consumer has not recorded the capture yet, the order still looks unpaid, so aDolibarr
+retries the delivery (`AWAITING_PAYMENT_RECORD`) instead of skipping it. An empty `paid_statuses`
+exports on every qualifying capture, as before.
 
 ## Retries
 

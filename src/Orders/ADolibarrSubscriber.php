@@ -40,6 +40,9 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         'mask' => [],
     ];
 
+    /** aFina's consumer that records captures in the sCommerce ledger, which sets the order payment status. */
+    public const SHOP_LEDGER_CONSUMER = 'afina/scommerce/ledger.v1';
+
     /** Mapping domains whose failure items a saved mapping can unblock. */
     private const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
         OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::WAREHOUSE];
@@ -128,7 +131,24 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             }
         }
 
+        foreach ($exports as $export) {
+            // Both consumers get the same capture; until the shop recorded it, the order cannot look paid.
+            if (($export['skipped'] ?? null) === OrderExporter::AWAITING_FULL_PAYMENT && $this->shopRecording($event->event_id)) {
+                throw new RetryableIntegrationException("AWAITING_PAYMENT_RECORD: the shop has not recorded this payment of order {$export['order_id']} yet.");
+            }
+        }
+
         return DeliveryOutcome::succeeded(['exports' => $exports]);
+    }
+
+    /** Whether the shop ledger consumer still has this event to record. */
+    private function shopRecording(string $eventId): bool
+    {
+        return DB::table('afina_deliveries')
+            ->where('event_id', $eventId)
+            ->where('consumer_id', self::SHOP_LEDGER_CONSUMER)
+            ->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY])
+            ->exists();
     }
 
     /**

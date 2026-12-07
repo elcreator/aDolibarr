@@ -11,6 +11,7 @@ final readonly class OrderExportSettings
      * @param array<string, string> $exportOnByPaymentMethod payment method code => trigger
      * @param list<string> $exportOnKinds PaymentCaptured ledger kinds that export
      * @param list<int> $skipStatuses order statuses that are never exported
+     * @param list<int> $paidStatuses payment statuses of a fully paid order; empty exports at any payment status
      * @param list<string> $voucherSkus SKUs of multi-purpose vouchers; a trailing `*` matches a prefix
      */
     public function __construct(
@@ -33,6 +34,8 @@ final readonly class OrderExportSettings
         public string $notePublicTemplate = "{delivery.title}\n{user.name}\n{delivery.address}\n{delivery.zip} {delivery.city}\n{delivery.country}\n{delivery.pickup_point_id}",
         public string $notePrivateTemplate = "EVO order {reference} (#{id})\nPayment method: {payment_method}",
         public array $voucherSkus = [],
+        // sCommerce sOrder::PAYMENT_STATUS_PAID; statuses are the source's own codes.
+        public array $paidStatuses = [3],
     ) {
         $allowed = [
             'unmapped_line' => [$unmappedLine, ['fail', 'free_text']],
@@ -81,6 +84,7 @@ final readonly class OrderExportSettings
             (string) ($order['note_public_template'] ?? $defaults->notePublicTemplate),
             (string) ($order['note_private_template'] ?? $defaults->notePrivateTemplate),
             array_values(array_filter(array_map(static fn ($sku) => trim((string) $sku), (array) ($order['voucher_skus'] ?? [])), static fn (string $sku) => $sku !== '')),
+            array_values(array_map('intval', (array) ($order['paid_statuses'] ?? $defaults->paidStatuses))),
         );
     }
 
