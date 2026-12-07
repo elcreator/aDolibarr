@@ -10,9 +10,11 @@ use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\EventSubscriberInterface;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Delivery\ServiceUnavailableException;
+use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Events\EventRecord;
@@ -53,6 +55,15 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
     /** aFina's consumer that records captures in the sCommerce ledger, which sets the order payment status. */
     public const SHOP_LEDGER_CONSUMER = 'afina/scommerce/ledger.v1';
 
+    /** Park code of a capture the shop has not recorded yet, so its order does not look paid. */
+    public const AWAITING_PAYMENT_RECORD = 'AWAITING_PAYMENT_RECORD';
+
+    /** Park code of a cancellation that waits for the export of its order to finish. */
+    public const AWAITING_ORDER_EXPORT = 'AWAITING_ORDER_EXPORT';
+
+    /** Entity type of the wake subject an export of this connection wakes when it finishes; no event carries it. */
+    public const EXPORT_SUBJECT = 'order_export';
+
     /** Mapping domains whose failure items a saved mapping can unblock. */
     public const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
         OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::WAREHOUSE];
@@ -68,12 +79,14 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
     /**
      * @param OrderExporter|\Closure(): OrderExporter $exporter a closure builds it on first use
      * @param ?Liveness $liveness confirms a timeout as an outage; without it every timeout is one
+     * @param ?Parking $parking wakes a cancellation parked on an export; null uses the default connection
      */
     public function __construct(
         private OrderExporter|\Closure $exporter,
         private SyncScope $scope,
         private OrderExportSettings $settings,
         private ?Liveness $liveness = null,
+        private ?Parking $parking = null,
     ) {
     }
 
@@ -144,6 +157,7 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         }
 
         $exports = [];
+        $sources = [];
 
         foreach ((array) ($payload['allocations'] ?? []) as $allocation) {
             $orderId = is_array($allocation) ? (string) ($allocation['order_local_id'] ?? '') : '';
@@ -152,32 +166,56 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
                 continue;
             }
 
+            $source = (string) ($allocation['commerce_source'] ?? '');
+
             try {
-                $exports[] = $this->exporter()->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
+                $exports[] = $this->exporter()->export($orderId, $method, $source);
+                $sources[] = $source;
             } catch (SyncFailure|DolibarrException $e) {
                 throw $this->failure($e);
+            } finally {
+                $this->wakeCancellation($orderId);
             }
         }
 
-        foreach ($exports as $export) {
-            if (($export['skipped'] ?? null) !== OrderExporter::AWAITING_FULL_PAYMENT) {
-                continue;
-            }
+        return $this->awaitingPaymentRecord($event->event_id, $exports, $sources) ?? DeliveryOutcome::succeeded(['exports' => $exports]);
+    }
 
-            // Both consumers get the same capture; until the shop recorded it, the order cannot look paid.
-            $ledger = $this->shopLedgerStatus($event->event_id);
+    /**
+     * Both consumers get the same capture; until the shop ledger consumer recorded it, an order that
+     * looks unpaid may be paid. The delivery parks on the shop order: recording the payment changes
+     * its payment status, so aFina's order ingest publishes an `OrderUpdated` of that order, which
+     * wakes it. A dead ledger delivery has not recorded it either, until the operator redelivers it.
+     *
+     * @param list<array<string, mixed>> $exports
+     * @param list<string> $sources the commerce source of each export's allocation
+     */
+    private function awaitingPaymentRecord(string $eventId, array $exports, array $sources): ?DeliveryOutcome
+    {
+        $awaiting = array_filter($exports, static fn (array $export) => ($export['skipped'] ?? null) === OrderExporter::AWAITING_FULL_PAYMENT);
+        $ledger = $awaiting === [] ? null : self::shopLedgerStatus($eventId);
 
-            if ($ledger === DeliveryStatus::DEAD) {
-                throw new RetryableIntegrationException("AWAITING_PAYMENT_RECORD: the shop ledger delivery of this payment of order {$export['order_id']} is dead; "
-                    . 'redeliver it (consumer ' . self::SHOP_LEDGER_CONSUMER . '), then this delivery if it is dead too.');
-            }
+        if ($ledger === null) {
+            return null;
+        }
 
-            if ($ledger !== null) {
-                throw new RetryableIntegrationException("AWAITING_PAYMENT_RECORD: the shop has not recorded this payment of order {$export['order_id']} yet.");
+        $wakeOn = [];
+
+        foreach ($awaiting as $i => $export) {
+            try {
+                $wakeOn[] = Subject::of(['source' => $sources[$i] ?? '', 'entity_type' => 'order', 'entity_id' => (string) $export['order_id']])->toArray();
+            } catch (\InvalidArgumentException) {
+                // No source to name: the safety recheck alone wakes it.
             }
         }
 
-        return DeliveryOutcome::succeeded(['exports' => $exports]);
+        $orders = implode(', ', array_unique(array_map(static fn (array $export) => (string) $export['order_id'], $awaiting)));
+        $reason = $ledger === DeliveryStatus::DEAD
+            ? "The shop ledger delivery of this payment of order {$orders} is dead, so the shop has not recorded the payment; fix it and redeliver it (consumer "
+                . self::SHOP_LEDGER_CONSUMER . '). The order update that records the payment wakes this delivery.'
+            : "The shop has not recorded this payment of order {$orders} yet; the order update that records it wakes this delivery.";
+
+        return DeliveryOutcome::park(self::AWAITING_PAYMENT_RECORD, $reason, $wakeOn);
     }
 
     /**
@@ -204,9 +242,39 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         $orderId = (string) ($payload['local_id'] ?? $event->source_entity_id);
 
         try {
-            return DeliveryOutcome::succeeded(['cancel' => $this->exporter()->cancel($orderId, (string) ($payload['source'] ?? $event->source))]);
+            $cancel = $this->exporter()->cancel($orderId, (string) ($payload['source'] ?? $event->source));
         } catch (SyncFailure|DolibarrException $e) {
             throw $this->failure($e);
+        }
+
+        if (($cancel['waiting'] ?? null) !== OrderExporter::AWAITING_EXPORT) {
+            return DeliveryOutcome::succeeded(['cancel' => $cancel]);
+        }
+
+        // The export wakes it when it finishes; a newer change of the order wakes it too.
+        return DeliveryOutcome::park(self::AWAITING_ORDER_EXPORT,
+            "The export of order {$orderId} to Dolibarr has not finished, so its cancellation waits for it; if the export delivery is dead, fix it and redeliver it.",
+            [$this->exportSubject($orderId), ['source' => $event->source, 'entity_type' => $event->source_entity_type, 'entity_id' => $event->source_entity_id]]);
+    }
+
+    /** The wake subject of the export of an order on this connection and environment. */
+    public function exportSubject(string $orderId): array
+    {
+        return ['source' => self::SOURCE, 'entity_type' => self::EXPORT_SUBJECT,
+            'entity_id' => "{$this->scope->connectionId}:{$this->scope->environment}:{$orderId}"];
+    }
+
+    /** Wakes a cancellation of the order parked while this export ran; one being handled now is caught by its recheck. */
+    private function wakeCancellation(string $orderId): void
+    {
+        if (!in_array(self::ORDER_UPDATED, $this->eventTypes(), true)) {
+            return;
+        }
+
+        try {
+            ($this->parking ??= new Parking())->wake($this->exportSubject($orderId), $this->id());
+        } catch (\Throwable) {
+            // Never fails the export: the recheck wakes it later.
         }
     }
 
@@ -269,12 +337,12 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
      * The status of the shop ledger delivery of this event while it has not recorded it, else null.
      * A dead one has not recorded it either: it counts until the operator redelivers it.
      */
-    private function shopLedgerStatus(string $eventId): ?string
+    public static function shopLedgerStatus(string $eventId): ?string
     {
         $status = DB::table('afina_deliveries')
             ->where('event_id', $eventId)
             ->where('consumer_id', self::SHOP_LEDGER_CONSUMER)
-            ->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::DEAD])
+            ->whereIn('status', [DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::PARKED, DeliveryStatus::DEAD])
             ->value('status');
 
         return $status === null ? null : (string) $status;

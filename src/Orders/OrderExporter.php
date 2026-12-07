@@ -44,6 +44,9 @@ final class OrderExporter
     /** Skip reason of an order that is not fully paid yet: the capture that completes it exports it. */
     public const AWAITING_FULL_PAYMENT = 'awaiting_full_payment';
 
+    /** Wait reason of a cancellation while the export of the order has not finished. */
+    public const AWAITING_EXPORT = 'awaiting_export';
+
     /** Client codes a later attempt can get past; everything else needs an operator. */
     public const RETRYABLE = ['CONNECTION_UNREACHABLE', 'TIMEOUT', 'RATE_LIMITED', 'SERVER_ERROR', 'INVALID_RESPONSE'];
 
@@ -110,11 +113,12 @@ final class OrderExporter
 
         $id = (int) $binding->externalId;
         $meta = (array) $binding->metadata;
-        // A flagged conflict is read back again: once the operator adjusted the order, it clears.
-        unset($meta['conflict']);
+        // A flagged conflict is read back again: once the operator adjusted the order, it clears; so does a skip.
+        unset($meta['conflict'], $meta['skipped']);
 
         // Verified before validation, whether created, adopted or recovered: a different order is never validated.
         $remote = $this->readBack($local, $id, $meta);
+        $this->refuseCancelled($id, $remote);
 
         if ($this->settings->autoValidate && (int) ($remote['statut'] ?? 0) === 0) {
             $stop = $this->recheck($orderId, $local, $id, $meta, (string) ($remote['ref'] ?? ''));
@@ -125,6 +129,7 @@ final class OrderExporter
 
             $this->validate($orderId, $id, (int) ($meta['warehouse_id'] ?? 0));
             $remote = $this->readBack($local, $id, $meta);
+            $this->refuseCancelled($id, $remote);
         }
 
         if ($this->settings->autoValidate && ($status = (int) ($remote['statut'] ?? 0)) < 1) {
@@ -141,6 +146,7 @@ final class OrderExporter
      * Cancels the Dolibarr order of a shop order that is cancelled and fully refunded. Only the
      * order this export created or adopted (its reference and `ref_ext`), and only while it is
      * validated, not invoiced and not shipped; anything else is left to the operator with a code.
+     * While the export has a draft it has not finished validating, the receipt says `waiting`.
      *
      * @return array<string, mixed> receipt
      * @throws SyncFailure
@@ -184,6 +190,11 @@ final class OrderExporter
         $status = (int) $remote['statut'];
 
         if ($status !== -1) {
+            // The export may still validate it and would then overwrite the cancelled binding.
+            if ($this->exporting($binding)) {
+                return ['order_id' => $orderId, 'state' => 'waiting', 'waiting' => self::AWAITING_EXPORT, 'dolibarr_order_id' => $id, 'ref' => $ref];
+            }
+
             $blocked = match (true) {
                 $status !== 1 => 'is ' . (self::STATUSES[$status] ?? "in status {$status}"),
                 (int) ($remote['billed'] ?? 0) === 1 => 'is invoiced',
@@ -313,9 +324,33 @@ final class OrderExporter
             return null;
         }
 
-        $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'created', 'ref' => $ref] + $meta));
+        // Flagged so a cancellation does not wait for an export that stopped here.
+        $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'created', 'ref' => $ref, 'skipped' => $skip] + $meta));
 
         return ['order_id' => $orderId, 'state' => 'skipped', 'skipped' => $skip, 'dolibarr_order_id' => $id, 'ref' => $ref];
+    }
+
+    /**
+     * A Dolibarr order cancelled in Dolibarr is never validated or reported as exported; the binding
+     * stays as it is, so the export continues once the operator reopens the order.
+     *
+     * @param array<string, mixed> $remote
+     */
+    private function refuseCancelled(int $id, array $remote): void
+    {
+        if ((int) ($remote['statut'] ?? 0) === -1) {
+            $ref = (string) ($remote['ref'] ?? '') ?: (string) $id;
+
+            throw new SyncFailure('DOLIBARR_ORDER_CANCELLED', "Dolibarr order {$ref} is cancelled in Dolibarr, so it was not validated; reopen it there or ignore this delivery.");
+        }
+    }
+
+    /** Whether the export has created the draft but not finished validating it, and has not stopped on its own. */
+    private function exporting(ExternalReference $binding): bool
+    {
+        $meta = (array) $binding->metadata;
+
+        return $this->settings->autoValidate && ($meta['state'] ?? '') === 'created' && !isset($meta['skipped']) && !$this->done($binding);
     }
 
     private function done(ExternalReference $binding): bool

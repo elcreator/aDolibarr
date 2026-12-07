@@ -130,10 +130,27 @@ the order, with that capture's payment method as the Dolibarr payment type.
 
 The shop learns about a capture from the same event, through aFina's sCommerce ledger consumer.
 While that consumer has not recorded the capture yet, the order still looks unpaid, so aDolibarr
-retries the delivery (`AWAITING_PAYMENT_RECORD`) instead of skipping it. A dead ledger delivery
-has not recorded the capture either, so the export keeps waiting and in the end goes dead too:
-redeliver the ledger delivery (consumer `afina/scommerce/ledger.v1`) first, then the aDolibarr one.
+parks the delivery (aFina `DeliveryOutcome::park`, code `AWAITING_PAYMENT_RECORD`) instead of
+skipping it. A parked delivery uses up no attempts and never pauses the consumer; only later events
+of the same payment wait behind it. It waits on the shop order (`scommerce/order/<id>`): recording
+the capture changes the order's payment status, so aFina's order ingest publishes an
+`OrderUpdated` of that order, and that event wakes the delivery at once. aFina also checks it again
+after 1 minute, then 2, 4 and so on up to `delivery.park.recheck_max_minutes`, which covers a
+capture that leaves the payment status as it was. The deadline is aFina's default
+(`delivery.park.max_days`, 90 days); after it the delivery goes dead with `PARKED_EXPIRED`.
+
+A dead ledger delivery has not recorded the capture either, so the export stays parked with a
+reason that says so (and `adolibarr.order` shows the remedy for it): fix the ledger consumer and
+redeliver its delivery (consumer `afina/scommerce/ledger.v1`). The order update it makes wakes the
+aDolibarr delivery; it needs no redelivery of its own. To run a parked delivery by hand, use aFina's
+retry-now (`afina.delivery.retry_now`, `afina:deliveries retry-now`) or wake its subject
+(`afina.deliveries.wake`, `--subject=scommerce:order:<id>`).
 An empty `paid_statuses` exports on every qualifying capture, as before.
+
+If the Dolibarr order of an export was cancelled in Dolibarr before the export validated it, the
+export stops with `DOLIBARR_ORDER_CANCELLED` (permanent) and does not validate it or report it as
+exported. Reopen the order in Dolibarr and redeliver, or ignore the delivery if it should stay
+cancelled.
 
 ## Cancelled and refunded orders
 
@@ -143,6 +160,17 @@ sCommerce `9` canceled and `6` refunded), the exported Dolibarr order is cancell
 from the shop again first. Only the order this export created or adopted (its `ref_ext`) is touched,
 and only while it is validated, not invoiced and without shipments; otherwise the delivery fails
 with `ORDER_CANCEL_BLOCKED` and the operator cancels or credits it in Dolibarr. Replays are no-ops.
+
+A cancellation that arrives while the export of the order has created the Dolibarr draft but not
+validated it yet does not fail: the export might still validate the draft and overwrite the
+cancellation. It parks (`AWAITING_ORDER_EXPORT`, no attempts used) until the export finishes. No
+event follows an export, so aDolibarr wakes it itself when an export of the order ends
+(`adolibarr/order_export/<connection>:<environment>:<order>`); a newer change of the shop order
+wakes it too, and aFina's recheck covers a wake that came while it was running. It then cancels the
+validated order, or finds the export marked cancelled. If the export delivery is dead, fix and
+redeliver it; otherwise the cancellation waits up to aFina's park deadline. A draft that the export
+left on purpose (skip status, below), a draft without `auto_validate`, a foreign `ref_ext` and an
+order in conflict stay `ORDER_CANCEL_BLOCKED`.
 
 An export also reads the shop order again right before it validates the Dolibarr draft, since the
 order may have been cancelled while the draft was being created. If it is now cancelled and fully
@@ -204,8 +232,9 @@ uses up an attempt.
 Connection failures, 502, 503, 504 and a `Retry-After` pause without this check.
 
 Errors of one order stay plain retries that use up attempts, so they never stop other orders:
-`AWAITING_PAYMENT_RECORD`, `UNMAPPED_*`, `INVALID_RESPONSE`, a `RATE_LIMITED` without `Retry-After`
-and a bare 500, which Dolibarr answers for one order it cannot store.
+`UNMAPPED_*`, `INVALID_RESPONSE`, a `RATE_LIMITED` without `Retry-After` and a bare 500, which
+Dolibarr answers for one order it cannot store. Waiting for the shop (`AWAITING_PAYMENT_RECORD`) or
+for an export (`AWAITING_ORDER_EXPORT`) is a park, which uses up nothing.
 
 ## MCP tools
 
@@ -219,7 +248,7 @@ loaded. The tools act as the manager who owns the eMCP token and use the aFina p
 | `adolibarr.status` | read, `afina_view` | The connection, a live Dolibarr check (version, features, API access per domain with its error code), the export consumer's pause (paused while Dolibarr is down, reason, next probe) and deliveries by status, and the export settings |
 | `adolibarr.unmapped` | read, `afina_view` | Mappings the export waits for (products, gift cards, payment and shipping methods, taxes, warehouse) with counts, sample order ids and the lookup type |
 | `adolibarr.lookup` | read, `afina_view` | Up to 10 Dolibarr products, thirdparties, bank accounts, payment types, shipping methods or warehouses: id, ref and label |
-| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, cancelled, conflict, failed, paused (Dolibarr down, with the next probe), retrying, pending, `awaiting_full_payment` or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its export and cancel deliveries (`kind`) |
+| `adolibarr.order` | read, `afina_view` | Where a shop order stands: exported, cancelled, conflict, failed, paused (Dolibarr down, with the next probe), retrying, pending, `awaiting_full_payment`, `awaiting_payment_record` (parked until the shop records the payment), parked or not seen, with the Dolibarr id, ref, live status and totals, and the error code and remedy of its export and cancel deliveries (`kind`), with aFina's park (code, reason, subjects, since, until) and the next check of a parked one |
 | `adolibarr.mapping.save` | write, `afina_manage` | Saves a mapping through aFina (revision check, audit); dead deliveries that failed on that key are redelivered |
 | `adolibarr.export.retry` | write, `afina_manage` | Redelivers the order's latest dead delivery; anything else is answered as it is |
 

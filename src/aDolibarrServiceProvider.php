@@ -19,6 +19,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
 use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -149,7 +150,7 @@ class aDolibarrServiceProvider extends ServiceProvider
             max(0, (int) ($health['liveness_ttl'] ?? 0)),
         );
 
-        return new ADolibarrSubscriber($exporter, $scope, $settings, $liveness);
+        return new ADolibarrSubscriber($exporter, $scope, $settings, $liveness, $app->bound(Parking::class) ? $app->make(Parking::class) : null);
     }
 
     public function boot(): void

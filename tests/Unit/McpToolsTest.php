@@ -251,6 +251,37 @@ it('tells where an order stands: exported, awaiting full payment, retrying on a 
         ->and(adolibarrMcpError('order', $this->args + ['order' => "1001' or 1"])->error)->toBe('invalid');
 });
 
+it('shows an export parked until the shop records the payment, with the aFina park, and the remedy for a dead shop ledger delivery', function () {
+    $event = adolibarrMcpPublish('1008');
+    $parked = adolibarrMcpDelivery($event, $this->consumer, ['status' => DeliveryStatus::PARKED, 'attempts' => 0, 'error_code' => 'AWAITING_PAYMENT_RECORD',
+        'last_error' => 'AWAITING_PAYMENT_RECORD: The shop has not recorded this payment of order 1008 yet.', 'park_code' => 'AWAITING_PAYMENT_RECORD',
+        'park_reason' => 'The shop has not recorded this payment of order 1008 yet.', 'wake_on' => json_encode([['source' => 'scommerce', 'entity_type' => 'order', 'entity_id' => '1008']]),
+        'parked_at' => Carbon::now()->subMinutes(3), 'parked_until' => Carbon::now()->addDays(90), 'park_checks' => 2, 'next_at' => Carbon::now()->addMinutes(4)]);
+
+    $order = adolibarrMcpCall(Tools\OrderTool::class, $this->args + ['order' => '1008']);
+
+    expect($order['data']['state'])->toBe('awaiting_payment_record')
+        ->and($order['data']['deliveries'][0])->toMatchArray(['id' => $parked, 'status' => 'parked', 'attempts' => 0, 'error_code' => 'AWAITING_PAYMENT_RECORD',
+            'remedy' => 'The shop has not recorded this payment yet, so the order does not look paid. The delivery waits without using up attempts and runs again when the shop order is updated.',
+            'next_at' => '2026-12-06T10:04:00.000Z'])
+        ->and($order['data']['deliveries'][0]['park'])->toBe(['code' => 'AWAITING_PAYMENT_RECORD', 'reason' => 'The shop has not recorded this payment of order 1008 yet.',
+            'waits_for' => ['scommerce/order/1008'], 'since' => '2026-12-06T09:57:00.000Z', 'until' => '2027-03-06T10:00:00.000Z', 'rechecks' => 2])
+        ->and($order['json'])->not->toContain(ADOLIBARR_MCP_MARKER);
+
+    // The shop ledger delivery of the same capture is dead.
+    $ledger = (array) DB::table('afina_deliveries')->where('id', $parked)->first();
+    DB::table('afina_deliveries')->insert(['id' => '0192a4f0-7c1e-7d3a-9b1e-00000000d14d', 'consumer_id' => ADolibarrSubscriber::SHOP_LEDGER_CONSUMER, 'status' => DeliveryStatus::DEAD,
+        'park_code' => null, 'park_reason' => null, 'wake_on' => null, 'parked_at' => null, 'parked_until' => null, 'park_checks' => 0, 'error_code' => 'LEDGER_REJECTED'] + $ledger);
+
+    expect(ADolibarrTool::operations()->order($this->args + ['order' => '1008', 'remote' => false])['deliveries'][0]['remedy'])
+        ->toStartWith('The shop ledger delivery of this payment is dead')->toContain('afina/scommerce/ledger.v1');
+
+    // Another park, such as a cancellation waiting for the export, is told as parked.
+    DB::table('afina_deliveries')->where('id', $parked)->update(['park_code' => 'AWAITING_ORDER_EXPORT', 'error_code' => 'AWAITING_ORDER_EXPORT']);
+
+    expect(ADolibarrTool::operations()->order($this->args + ['order' => '1008', 'remote' => false])['state'])->toBe('parked');
+});
+
 it('lists the cancel deliveries of an order next to its export ones, newest first, and retries only the export', function () {
     $scope = SyncScope::forConnection($this->connection, []);
     $this->app->make(ExternalReferenceRepository::class)->attach(new ReferenceBinding($scope->reference('sales_order', 'order', '1006'), '2',
