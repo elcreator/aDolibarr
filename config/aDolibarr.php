@@ -50,6 +50,14 @@ return [
         // partly paid (a gift card plus a remainder) is skipped; the capture that completes it exports it.
         // Empty exports on every qualifying capture.
         'paid_statuses' => [3],
+        // Cancel the exported Dolibarr order when the shop order is cancelled and fully refunded
+        // (an OrderUpdated with one of cancel_statuses and one of refunded_statuses; sCommerce: 9 = canceled,
+        // 6 = refunded). Only a validated order without invoice or shipment is cancelled; Dolibarr's API has
+        // no cancel call, so the status is written directly: no ORDER_CANCEL trigger runs, and an order whose
+        // validation moved stock (STOCK_CALCULATE_ON_VALIDATE_ORDER) is left for the operator.
+        'cancel_on_refund' => true,
+        'cancel_statuses' => [9],
+        'refunded_statuses' => [6],
         // fail: an unlinked SKU blocks the export. free_text: it becomes a line without product.
         'unmapped_line' => 'fail',
         // SKUs of multi-purpose vouchers (gift cards); a trailing * matches a prefix, e.g. 'GIFT-*'.

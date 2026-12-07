@@ -79,6 +79,13 @@ final class AdolibarrFakeDolibarr
     public ?Closure $onStatus = null;
     public int $statusChecks = 0;
     public int $requests = 0;
+    /** Cancellation (D11): the order's state in Dolibarr and the PUTs that cancel it. */
+    public bool $cancelled = false;
+    public bool $billed = false;
+    public bool $shipped = false;
+    public bool $keepsStatus = false;
+    public ?string $stockOnValidate = null;
+    public int $cancels = 0;
     public Factory $http;
 
     public function __construct()
@@ -110,6 +117,12 @@ final class AdolibarrFakeDolibarr
             $route === 'POST orders' => $this->create(),
             $route === 'POST orders/2/validate' => $this->validate(),
             $route === 'GET orders/2' => $this->order('order-export-readback'),
+            $route === 'PUT orders/2' => $this->cancelOrder($r),
+            $route === 'GET orders/2/shipment' => $this->shipped ? Factory::response('[{"id":"1","ref":"SH2612-0001"}]', 200, ['Content-Type' => 'application/json'])
+                : Factory::response('{"error":{"code":404,"message":"Shipments not found"}}', 404),
+            $route === 'GET setup/conf/STOCK_CALCULATE_ON_VALIDATE_ORDER' => $this->stockOnValidate === null
+                ? Factory::response('{"error":{"code":400,"message":"Error Bad or unknown value for constantname"}}', 400)
+                : Factory::response(json_encode($this->stockOnValidate), 200, ['Content-Type' => 'application/json']),
             default => $this->stray($route),
         };
     }
@@ -138,6 +151,18 @@ final class AdolibarrFakeDolibarr
         return adolibarrReplay('order-export-validate');
     }
 
+    private function cancelOrder(Request $r): mixed
+    {
+        if ($r->data() !== ['statut' => -1, 'status' => -1]) {
+            return $this->stray('PUT orders/2 ' . json_encode($r->data()));
+        }
+
+        $this->cancels++;
+        $this->cancelled = !$this->keepsStatus;
+
+        return $this->order('order-export-readback');
+    }
+
     /** The recorded order, as a draft until the fake has validated it. */
     private function order(string $fixture): mixed
     {
@@ -147,6 +172,12 @@ final class AdolibarrFakeDolibarr
                 $order['statut'] = $order['status'] = '0';
                 $order['ref'] = '(PROV2)';
             }
+
+            if ($this->cancelled) {
+                $order['statut'] = $order['status'] = '-1';
+            }
+
+            $order['billed'] = $this->billed ? '1' : '0';
 
             return $this->tamper !== null ? ($this->tamper)($order) : $order;
         };
@@ -1428,4 +1459,175 @@ it('keeps every timeout an outage without a liveness check, as before', function
         new SyncScope(ADOLIBARR_OCONN), OrderExportSettings::fromConfig([]));
 
     expect(adolibarrCaught(fn () => $subscriber->handle(adolibarrView(adolibarrCapture(), $subscriber->id())))::class)->toBe(ServiceUnavailableException::class);
+});
+
+// ---------------------------------------------------------------- D11: cancellation
+
+/** aFina's OrderUpdated of order 1001 with these sCommerce statuses (9 canceled, 6 refunded). */
+function adolibarrOrderUpdated(int $status = 9, int $paymentStatus = 6, string $environment = 'live'): IntegrationEvent
+{
+    $payload = json_decode(json_encode(adolibarrOrder([], [], null, $status, $paymentStatus)->toArray()), true);
+    $payload['environment'] = $environment;
+
+    return IntegrationEvent::fromArray([
+        'event_id' => IntegrationEvent::newId(), 'event_type' => 'OrderUpdated', 'schema_version' => 1, 'source' => 'scommerce',
+        'source_entity_type' => 'order', 'source_entity_id' => '1001', 'occurred_at' => '2026-12-06T10:20:00.000Z', 'recorded_at' => '2026-12-06T10:20:00.000Z',
+        'correlation_id' => IntegrationEvent::newId(), 'payload' => $payload,
+    ]);
+}
+
+/** Order 1001 exported and validated, then cancelled and fully refunded in the shop. */
+function adolibarrExportedThenCancelled(AdolibarrFakeDolibarr $dolibarr, array $config = []): object
+{
+    $stack = adolibarrOrderStack($dolibarr, $config);
+    $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+
+    return $stack;
+}
+
+it('cancels the validated Dolibarr order of a cancelled and fully refunded shop order, once', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrExportedThenCancelled($dolibarr);
+    $event = adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id());
+
+    $outcome = $stack->subscriber->handle($event);
+    $again = $stack->subscriber->handle($event);
+    $capture = $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+
+    expect($outcome->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'cancelled', 'dolibarr_order_id' => 2, 'ref' => 'SO2612-0002'])
+        ->and($again->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'unchanged'])
+        // A replayed capture neither validates nor touches the cancelled order.
+        ->and($capture->receipt['exports'][0])->toMatchArray(['state' => 'cancelled', 'outcome' => 'unchanged'])
+        ->and($dolibarr->cancels)->toBe(1)
+        ->and($dolibarr->validations)->toBe(1)
+        ->and($dolibarr->unexpected)->toBe([])
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'cancelled', 'ref_ext' => 'evo:default:order:1001'])
+        ->and(DB::table('afina_operations')->where('state', 'succeeded')->pluck('idempotency_key')->all())->toContain('adolibarr/' . ADOLIBARR_OCONN . '/order/cancel/1001');
+});
+
+it('takes a Dolibarr order already cancelled by hand as done, without writing', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrExportedThenCancelled($dolibarr);
+    $dolibarr->cancelled = true;
+
+    $outcome = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+
+    expect($outcome->receipt['cancel'])->toMatchArray(['state' => 'cancelled', 'outcome' => 'already_cancelled'])
+        ->and($dolibarr->cancels)->toBe(0);
+});
+
+it('skips other order changes without reading the shop or Dolibarr', function (Closure $event) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrExportedThenCancelled($dolibarr);
+    [$loads, $requests] = [$stack->shop->loads, $dolibarr->requests];
+
+    $outcome = $stack->subscriber->handle(adolibarrView($event(), $stack->subscriber->id()));
+
+    expect($outcome->kind)->toBe('succeeded')
+        ->and($outcome->receipt['skipped'])->toBeIn(['not_cancelled', 'other_environment', 'not_handled'])
+        ->and($stack->shop->loads)->toBe($loads)
+        ->and($dolibarr->requests)->toBe($requests);
+})->with([
+    'paid order changed' => [fn () => adolibarrOrderUpdated(1, 3)],
+    'cancelled, refund still pending' => [fn () => adolibarrOrderUpdated(9, 3)],
+    'cancelled, partly refunded' => [fn () => adolibarrOrderUpdated(9, 7)],
+    'other environment' => [fn () => adolibarrOrderUpdated(9, 6, 'test')],
+    'caused by aDolibarr' => [fn () => IntegrationEvent::fromArray(['source' => 'adolibarr'] + adolibarrOrderUpdated()->toArray())],
+]);
+
+it('leaves an order it never exported, or one the shop no longer reports cancelled, alone', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 9, 6);
+    $unexported = $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+
+    $reopened = adolibarrExportedThenCancelled($dolibarr = new AdolibarrFakeDolibarr());
+    $reopened->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 3);
+    $stale = $reopened->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $reopened->subscriber->id()));
+
+    expect($unexported->receipt['cancel'])->toMatchArray(['state' => 'skipped', 'skipped' => 'not_exported'])
+        ->and($stale->receipt['cancel'])->toMatchArray(['state' => 'skipped', 'skipped' => 'not_cancelled'])
+        ->and($dolibarr->cancels)->toBe(0);
+});
+
+it('refuses to cancel an invoiced, shipped, closed or foreign Dolibarr order, or one whose validation moved stock', function (Closure $arrange, string $code) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrExportedThenCancelled($dolibarr);
+    $arrange($dolibarr);
+
+    try {
+        $stack->subscriber->handle(adolibarrView(adolibarrOrderUpdated(), $stack->subscriber->id()));
+        $error = null;
+    } catch (PermanentIntegrationException $e) {
+        $error = $e;
+    }
+
+    expect($error)->not->toBeNull()
+        ->and($error->getMessage())->toStartWith($code . ':')
+        ->and($error->remedy)->toBe('aDolibarr::global.error_' . strtolower($code))
+        ->and($dolibarr->cancels)->toBe($code === 'ORDER_CANCEL_FAILED' ? 1 : 0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
+})->with([
+    'invoiced' => [fn ($d) => $d->billed = true, 'ORDER_CANCEL_BLOCKED'],
+    'shipped' => [fn ($d) => $d->shipped = true, 'ORDER_CANCEL_BLOCKED'],
+    'closed' => [fn ($d) => $d->tamper = fn (array $o) => ['statut' => '3', 'status' => '3'] + $o, 'ORDER_CANCEL_BLOCKED'],
+    'not our ref_ext' => [fn ($d) => $d->tamper = fn (array $o) => ['ref_ext' => 'other:42'] + $o, 'ORDER_CANCEL_BLOCKED'],
+    'stock moved on validation' => [fn ($d) => $d->stockOnValidate = '1', 'ORDER_CANCEL_STOCK'],
+    'Dolibarr kept the status' => [fn ($d) => $d->keepsStatus = true, 'ORDER_CANCEL_FAILED'],
+]);
+
+it('cancels through the delivery worker on the minimised order event, and subscribes only when enabled', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrExportedThenCancelled($dolibarr);
+    $registry = new SubscriptionRegistry();
+    $config = new Repository(['cms' => ['settings' => ['aFina' => ['minimisation' => ['default' => ['mode' => 'observe'], 'recipients' => []]]]]]);
+    $stack->subscriber->register($registry, $config);
+    $minimiser = Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation'));
+    $event = adolibarrOrderUpdated();
+
+    $view = $minimiser->project(EventRecord::forEvent($event, 1, 'eu', 1), $stack->subscriber->id())->event->payload;
+    (new OutboxPublisher($registry, 'eu'))->publish($event);
+    $report = adolibarrDeliveryWorker($registry, $minimiser)->run();
+    $off = adolibarrOrderStack(new AdolibarrFakeDolibarr(), ['sales_order' => ['cancel_on_refund' => false]]);
+
+    // Pruned objects stay as empty ones; no contact, address, amount or line member arrives.
+    expect($view)->toMatchArray(['source' => 'scommerce', 'local_id' => '1001', 'environment' => 'live', 'status' => 9, 'payment_status' => 6])
+        ->and(json_encode($view))->not->toContain('example.test')->not->toContain('Demo street')->not->toContain('DEMO-SKU')->not->toContain('43.2')
+        ->and($report->succeeded)->toBe(1)
+        ->and($dolibarr->cancels)->toBe(1)
+        ->and($stack->subscriber->eventTypes())->toBe([PaymentCaptured::TYPE, 'OrderUpdated'])
+        ->and($off->subscriber->eventTypes())->toBe([PaymentCaptured::TYPE]);
+});
+
+it('turns cancellation off instead of failing deliveries under an operator policy without the statuses', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrExportedThenCancelled($dolibarr);
+    $id = $stack->subscriber->id();
+    // The policy D10 installed, kept by an operator.
+    $old = ['mode' => 'allowlist', 'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment']];
+    $config = new Repository(['cms' => ['settings' => ['aFina' => ['minimisation' => ['recipients' => [$id => $old]]]]]]);
+    $registry = new SubscriptionRegistry();
+    $stack->subscriber->register($registry, $config);
+    $minimiser = Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation'));
+    $stripped = $minimiser->project(EventRecord::forEvent(adolibarrOrderUpdated(), 1, 'eu', 1), $id)->event;
+
+    (new OutboxPublisher($registry, 'eu'))->publish(adolibarrOrderUpdated());
+
+    expect($stack->subscriber->eventTypes())->toBe([PaymentCaptured::TYPE])
+        ->and($registry->consumersFor(adolibarrOrderUpdated()))->toBe([])
+        ->and(DB::table('afina_deliveries')->where('consumer_id', $id)->count())->toBe(0)
+        // A delivery queued before the policy changed is skipped, not failed.
+        ->and($stack->subscriber->handle($stripped)->receipt)->toBe(['skipped' => 'cancel_off_minimisation'])
+        ->and(ADolibarrSubscriber::policyCarriesStatuses(['recipients' => [$id => ADolibarrSubscriber::MINIMISATION]], $id))->toBeTrue()
+        ->and(ADolibarrSubscriber::policyCarriesStatuses(['recipients' => [$id => ['mode' => 'observe']]], $id))->toBeFalse()
+        ->and($dolibarr->cancels)->toBe(0);
+});
+
+it('has an operator message for every cancellation failure code', function () {
+    $lang = require adolibarrPath('lang/en/global.php');
+
+    foreach (['ORDER_CANCEL_BLOCKED', 'ORDER_CANCEL_STOCK', 'ORDER_CANCEL_FAILED'] as $code) {
+        expect($lang)->toHaveKey(str_replace('aDolibarr::global.', '', (new SyncFailure($code, 'x'))->messageKey()));
+    }
 });

@@ -15,30 +15,38 @@ use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Delivery\ServiceUnavailableException;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Events\EventRecord;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingSaved;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Consumer of one Dolibarr connection and environment: a qualifying PaymentCaptured
- * exports the orders its allocations name. The payment event only says which order;
- * the order itself is always loaded from the shop.
+ * exports the orders its allocations name, and an OrderUpdated reporting a cancelled and fully
+ * refunded order cancels its Dolibarr order. The events only say which order; the order itself
+ * is always loaded from the shop.
  */
 final class ADolibarrSubscriber implements EventSubscriberInterface
 {
     public const SOURCE = 'adolibarr';
     public const VERSION = 'v1';
 
+    /** aFina's order event (OrderIngest); its `status` and `payment_status` are the source's own codes. */
+    public const ORDER_UPDATED = 'OrderUpdated';
+
     /**
-     * Minimisation policy for this consumer (K10): only the order link, the ledger
-     * kind (export trigger), the method code (payment method mapping) and the
-     * environment. Amounts, provider references and the execution context stay out.
+     * Minimisation policy for this consumer (K10): of a capture only the order link, the ledger
+     * kind (export trigger), the method code (payment method mapping) and the environment; of an
+     * order event its source, id and statuses. Amounts, provider references, the execution context
+     * and the order's contact and lines stay out.
      */
     public const MINIMISATION = [
         'mode' => 'allowlist',
-        'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment'],
+        'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment',
+            '/source', '/local_id', '/status', '/payment_status'],
         'mask' => [],
     ];
 
@@ -49,7 +57,13 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
     public const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
         OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::WAREHOUSE];
 
+    /** Why cancellation is off although configured, shown by adolibarr.status. */
+    public const CANCEL_OFF_POLICY = 'cancellation off: minimisation policy lacks status fields';
+
     private ?OrderExporter $built = null;
+
+    /** False once register() found an operator policy that strips the statuses cancellation reads. */
+    private bool $policyCarriesStatuses = true;
 
     /**
      * @param OrderExporter|\Closure(): OrderExporter $exporter a closure builds it on first use
@@ -80,7 +94,7 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
 
     public function eventTypes(): array
     {
-        return [PaymentCaptured::TYPE];
+        return $this->settings->cancelOnRefund && $this->policyCarriesStatuses ? [PaymentCaptured::TYPE, self::ORDER_UPDATED] : [PaymentCaptured::TYPE];
     }
 
     /**
@@ -97,6 +111,7 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
             $config->set('cms.settings.aFina.minimisation.recipients', $recipients);
         }
 
+        $this->policyCarriesStatuses = self::policyCarriesStatuses((array) $config->get('cms.settings.aFina.minimisation', []), $this->id());
         $registry->register($this, $this->scope->connectionId, $this->scope->environment);
     }
 
@@ -105,6 +120,10 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         $payload = $event->payload;
 
         // Loop prevention: nothing aDolibarr caused comes back to it.
+        if ($event->source !== self::SOURCE && $event->event_type === self::ORDER_UPDATED) {
+            return $this->onOrderUpdated($event);
+        }
+
         if ($event->source === self::SOURCE || $event->event_type !== PaymentCaptured::TYPE) {
             return DeliveryOutcome::succeeded(['skipped' => 'not_handled']);
         }
@@ -135,15 +154,8 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
 
             try {
                 $exports[] = $this->exporter()->export($orderId, $method, (string) ($allocation['commerce_source'] ?? ''));
-            } catch (SyncFailure $e) {
-                [$down, $message] = $this->outage($e->serviceDown, $e->outageCode, $e->getMessage());
-
-                throw self::integrationError($e->errorCode, $message, $e->retryable, $e->messageKey(), $e->mappingKey, $e, $down, $e->retryAfter);
-            } catch (DolibarrException $e) {
-                [$down, $message] = $this->outage($e->serviceDown(), $e->errorCode, $e->getMessage());
-
-                throw self::integrationError($e->errorCode, $message, in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e,
-                    $down, $e->retryAfter);
+            } catch (SyncFailure|DolibarrException $e) {
+                throw $this->failure($e);
             }
         }
 
@@ -155,6 +167,74 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
         }
 
         return DeliveryOutcome::succeeded(['exports' => $exports]);
+    }
+
+    /**
+     * Cancels the Dolibarr order when the shop order is cancelled and fully refunded. Any other
+     * order change is skipped without reading the shop or Dolibarr.
+     */
+    private function onOrderUpdated(IntegrationEvent $event): DeliveryOutcome
+    {
+        $payload = $event->payload;
+
+        // An operator policy from before D11 strips them: cancellation is off, nothing fails.
+        if (!array_key_exists('status', $payload) || !array_key_exists('payment_status', $payload)) {
+            return DeliveryOutcome::succeeded(['skipped' => 'cancel_off_minimisation']);
+        }
+
+        if (($payload['environment'] ?? 'live') !== $this->scope->environment) {
+            return DeliveryOutcome::succeeded(['skipped' => 'other_environment']);
+        }
+
+        if (!$this->settings->cancels((int) $payload['status'], (int) $payload['payment_status'])) {
+            return DeliveryOutcome::succeeded(['skipped' => 'not_cancelled']);
+        }
+
+        $orderId = (string) ($payload['local_id'] ?? $event->source_entity_id);
+
+        try {
+            return DeliveryOutcome::succeeded(['cancel' => $this->exporter()->cancel($orderId, (string) ($payload['source'] ?? $event->source))]);
+        } catch (SyncFailure|DolibarrException $e) {
+            throw $this->failure($e);
+        }
+    }
+
+    /**
+     * Whether the consumer's minimisation policy lets the order statuses through: an OrderUpdated
+     * probe is projected the way the delivery worker does it.
+     *
+     * @param array<string, mixed> $minimisation `cms.settings.aFina.minimisation`
+     */
+    public static function policyCarriesStatuses(array $minimisation, string $consumerId): bool
+    {
+        $probe = IntegrationEvent::fromArray([
+            'event_id' => IntegrationEvent::newId(), 'event_type' => self::ORDER_UPDATED, 'schema_version' => 1, 'source' => 'scommerce',
+            'source_entity_type' => 'order', 'source_entity_id' => '1', 'occurred_at' => '2026-01-01T00:00:00.000Z', 'recorded_at' => '2026-01-01T00:00:00.000Z',
+            'correlation_id' => IntegrationEvent::newId(), 'payload' => ['source' => 'scommerce', 'local_id' => '1', 'environment' => 'live', 'status' => 9, 'payment_status' => 6],
+        ]);
+
+        try {
+            $payload = Minimiser::fromConfig($minimisation)->project(EventRecord::forEvent($probe, 1, 'eu', 1), $consumerId)->event->payload;
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return array_key_exists('status', $payload) && array_key_exists('payment_status', $payload);
+    }
+
+    /** A failed export or cancellation as the delivery error the kernel acts on. */
+    private function failure(SyncFailure|DolibarrException $e): \RuntimeException
+    {
+        if ($e instanceof SyncFailure) {
+            [$down, $message] = $this->outage($e->serviceDown, $e->outageCode, $e->getMessage());
+
+            return self::integrationError($e->errorCode, $message, $e->retryable, $e->messageKey(), $e->mappingKey, $e, $down, $e->retryAfter);
+        }
+
+        [$down, $message] = $this->outage($e->serviceDown(), $e->errorCode, $e->getMessage());
+
+        return self::integrationError($e->errorCode, $message, in_array($e->errorCode, OrderExporter::RETRYABLE, true), $e->messageKey(), null, $e,
+            $down, $e->retryAfter);
     }
 
     /**
