@@ -7,6 +7,7 @@ use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
+use Elcreator\aDolibarr\KernelSupport;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
@@ -85,8 +86,11 @@ final class Operations
         $connection = $this->connection($a);
         $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
         $settings = $this->settings($connection);
+        $kernel = KernelSupport::of($this->app);
+        $supported = $kernel->supported();
 
         return [
+            'kernel' => ['supported' => $supported, 'minimum' => KernelSupport::MINIMUM, 'missing' => $kernel->missing()],
             'connection' => $this->connectionView($connection) + [
                 'key_source' => ($connection->config()['api_key_env'] ?? '') !== '' ? 'environment' : 'stored',
                 'site' => SyncScope::forConnection($connection, $this->config())->site,
@@ -95,8 +99,9 @@ final class Operations
             'consumer' => [
                 'id' => $consumer,
                 'registered' => in_array($consumer, $this->app->make(SubscriptionRegistry::class)->consumers(), true),
-                'pause' => $this->pause($consumer),
-                'deliveries' => $this->deliveries($consumer)->statusCounts($consumer),
+                // An aFina too old for the read APIs has none of this to tell.
+                'pause' => $supported ? $this->pause($consumer) : null,
+                'deliveries' => $supported ? $this->deliveries($consumer)->statusCounts($consumer) : null,
             ],
             'export' => [
                 'export_on' => $settings->exportOn,
@@ -118,6 +123,7 @@ final class Operations
     public function unmapped(array $a): array
     {
         $this->access->require(Permissions::VIEW);
+        $this->requireKernel();
         $connection = $this->connection($a);
         $mappings = $this->app->make(MappingRepository::class);
         $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
@@ -208,6 +214,7 @@ final class Operations
     public function order(array $a): array
     {
         $this->access->require(Permissions::VIEW);
+        $this->requireKernel();
         $orderId = $this->orderId($a);
         $connection = $this->connection($a);
         $scope = SyncScope::forConnection($connection, $this->config());
@@ -289,6 +296,7 @@ final class Operations
     {
         $this->writeGate();
         $this->access->require(Permissions::MANAGE);
+        $this->requireKernel();
         $orderId = $this->orderId($a);
         $connection = $this->connection($a);
         $reason = $this->text($a, 'reason', 500);
@@ -767,6 +775,16 @@ final class Operations
     private function config(): array
     {
         return $this->app->bound('config') ? (array) $this->app['config']->get('cms.settings.' . aDolibarrServiceProvider::NAME, []) : [];
+    }
+
+    /** Refuses with what is missing when the installed aFina lacks the kernel APIs these reads call. */
+    private function requireKernel(): void
+    {
+        $kernel = KernelSupport::of($this->app);
+
+        if (!$kernel->supported()) {
+            throw new AdminFailure('adolibarr.afina_too_old', $kernel->message(), 503, ['minimum' => KernelSupport::MINIMUM, 'missing' => $kernel->missing()]);
+        }
     }
 
     /** The channel's own gate for changes (the tools refuse writes their eMCP cannot gate). */

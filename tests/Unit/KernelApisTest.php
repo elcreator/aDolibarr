@@ -25,7 +25,8 @@ function adolibarrKernelTableNames(string $dir): array
         }
 
         $files++;
-        preg_match_all('/afina_[a-z0-9_]+/i', (string) file_get_contents($file->getPathname()), $m);
+        // A table name stands alone; codes such as error_afina_too_old or AFINA_TOO_OLD do not count.
+        preg_match_all('/(?<![\w.])afina_[a-z0-9_]+/', (string) file_get_contents($file->getPathname()), $m);
 
         foreach (array_diff($m[0], array_keys(Permissions::ALL)) as $name) {
             $found[] = basename($file->getPathname()) . ': ' . $name;

@@ -3,6 +3,11 @@
 Dolibarr ERP connector for Evolution CMS, built on the aFina integration kernel. It exports paid
 shop orders to Dolibarr sales orders. aSync is not required.
 
+It needs an aFina with K37 (the kernel binds `OrderProviderInterface`) and K39 (the read APIs for
+deliveries, pauses, references and payments). aFina has no release tags yet, so composer cannot enforce
+this. On an older aFina, aDolibarr registers no consumer and logs one error that says what is missing.
+"Test connection" fails with `AFINA_TOO_OLD`, and `adolibarr.status` shows the same under `kernel`.
+
 ## Connection
 
 Create one connection of the `dolibarr` connector per Dolibarr instance and environment (`live` or

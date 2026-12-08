@@ -5,6 +5,7 @@ namespace Elcreator\aDolibarr\Connection;
 use Elcreator\aDolibarr\aDolibarrServiceProvider;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\KernelSupport;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionInterface;
@@ -27,6 +28,7 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
         private array $clientDefaults = [],
         private int $budgetSeconds = 5,
         private int $checkTimeout = 5,
+        private ?KernelSupport $kernel = null,
     ) {
     }
 
@@ -75,9 +77,16 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
         $config = $connection->config();
         $domains = is_array($config['domains'] ?? null) ? array_values($config['domains']) : self::DOMAINS;
 
-        return (new HealthCheck($this->http, $this->budgetSeconds))
-            ->run($config, $this->apiKey($connection), $domains, $this->clientDefaults)
-            ->toArray();
+        $report = (new HealthCheck($this->http, $this->budgetSeconds))->run($config, $this->apiKey($connection), $domains, $this->clientDefaults);
+        $kernel = $this->kernel ?? new KernelSupport();
+
+        if (!$kernel->supported()) {
+            // Dolibarr may answer, but without the kernel APIs nothing is exported.
+            $report = new HealthReport([['id' => 'kernel', 'status' => 'fail', 'code' => 'AFINA_TOO_OLD', 'message_key' => 'aDolibarr::global.error_afina_too_old',
+                'replace' => ['missing' => implode(', ', $kernel->missing())]], ...$report->steps], $report->version, $report->features, $report->durationMs);
+        }
+
+        return $report->toArray();
     }
 
     /** aFina K28: the mapping value check of the manager form and the mapping tools. */

@@ -57,6 +57,7 @@ class aDolibarrServiceProvider extends ServiceProvider
                 (array) ($config['client'] ?? []),
                 (int) ($config['health']['budget'] ?? 5),
                 max(1, (int) ($config['health']['liveness_timeout'] ?? 5)),
+                KernelSupport::of($app),
             );
         });
 
@@ -91,6 +92,14 @@ class aDolibarrServiceProvider extends ServiceProvider
             return;
         }
 
+        $kernel = KernelSupport::of($app);
+
+        if (!$kernel->supported()) {
+            self::logError($app, $kernel->message());
+
+            return;
+        }
+
         try {
             // A fresh install has no kernel tables yet.
             if (!ConnectionRepository::installed()) {
@@ -112,6 +121,15 @@ class aDolibarrServiceProvider extends ServiceProvider
             if (function_exists('report')) {
                 report($e);
             }
+        }
+    }
+
+    private static function logError(Container $app, string $message): void
+    {
+        if ($app->bound('log')) {
+            $app->make('log')->error($message);
+        } elseif (function_exists('report')) {
+            report(new \RuntimeException($message));
         }
     }
 
