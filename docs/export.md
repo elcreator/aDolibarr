@@ -1,0 +1,148 @@
+# Order export
+
+Back to the [README](../README.md). Connection and mappings: [Configuration](configuration.md).
+
+## Order lines
+
+The Dolibarr order lists the lines in the shop's order: items, then price adjustment lines if the
+total disagrees, then the shipping line last. `ref_client` ("Ref. customer") is the shop's order
+number from the order snapshot (`reference`, for example `DEMO-1001`), or the order id when the shop
+stored none; the `{reference}` note placeholder uses it too. The shop order id stays in
+`ref_ext` (`evo:<site>:order:<id>`), and only `ref_ext` is used to find an order that was already
+exported, so repeating an export never creates a second order.
+
+Before validating, aDolibarr reads the Dolibarr order back and compares its `ref_ext`, thirdparty
+and lines with what it sends. This also applies to an order it adopted by `ref_ext` or found after
+a lost answer. A difference stops the export with `ORDER_STATE_CONFLICT` and the draft is not
+validated. Adjust the order in Dolibarr and redeliver: the next attempt compares again and validates it.
+
+## Taxes
+
+aDolibarr does not compute taxes. It sends the rate and code the shop stored, or the rate you mapped:
+
+| Line | Rate sent to Dolibarr (`tva_tx`) |
+| --- | --- |
+| Item with a shop tax code | the `tax_code` mapping of the code: a rate (`10`) or `{"rate": 10, "vat_src_code": "RED"}`. `vat_src_code` is the Dolibarr VAT code. Without a mapping, the shop rate is sent without a VAT code; without a rate either, `UNMAPPED_TAX_CODE`. |
+| Item with a shop rate only | that rate, `0` included |
+| Item without tax data | the order rate: `tax_rate` mapping of the delivery country (ISO2), then `*` |
+| Price adjustment | the rate and price basis of the items it adjusts. Items at several rates (or bases) get one adjustment line per rate (and VAT code and basis), the difference split by the items' line totals in each; gift cards and shipping do not count. Without items, the order rate and the order's `prices_include_tax`. |
+| Shipping | the shop's shipping tax rate, else the order rate |
+| Gift card (see below) | `0`, with the VAT code of its `voucher_product` mapping |
+
+The net price is the shop price divided by `1 + rate/100` when the price includes tax. A line can
+say whether its price includes tax; otherwise `tax.prices_include_tax` applies. With
+`tax.mode = none` every line is sent at 0 % and the checks below are skipped. The order `total`
+must be on the same basis as the lines' `line_total` (both with tax, or both without), since the
+adjustment is their difference.
+
+When the shop stored the tax of a line or its order totals, aDolibarr compares them with the
+tax Dolibarr will compute from the lines it sends. A difference larger than rounding (one cent
+per line, at least `sales_order.total_tolerance`) stops the export: `ORDER_TAX_MISMATCH` for a
+tax amount, `ORDER_TOTAL_MISMATCH` for the grand total. Price adjustment lines never cover it.
+Fix the mapping or the order, then redeliver.
+
+Line tax data (`tax_rate`, `tax_code`, `tax_amount`, `prices_include_tax`), the order totals and
+the order number come from the aFina order snapshot (aFina "Order snapshot fields"). A line or
+order without them falls back as in the table. The snapshot has no voucher flag, so gift cards
+are configured by SKU (below). A site can override any part by binding an
+`Elcreator\aDolibarr\Orders\OrderDetailsReader` in the container: every part it returns
+replaces the snapshot's, and the voucher line indexes it returns add to `voucher_skus`.
+
+## Gift cards (multi-purpose vouchers)
+
+A multi-purpose voucher (a gift card usable for any goods) is a means of payment. In the EU, VAT
+is due when it is redeemed, not when it is sold. Its sale is money the shop owes the holder, a
+liability, not revenue. aDolibarr does not decide which cards are multi-purpose vouchers.
+You configure it:
+
+- `sales_order.voucher_skus`: SKUs of voucher products, a trailing `*` matches a prefix
+  (`['GIFT-*']`).
+- `voucher_product` mapping: voucher SKU (or `*`) to the id of a Dolibarr service set up as
+  a voucher liability, for example `12` or `{"id": 12, "vat_src_code": "MPV"}` for a VAT
+  exemption code. Without it the export waits with `UNMAPPED_VOUCHER_PRODUCT`.
+
+A voucher line goes to that product at 0 % VAT, at the price paid. If the shop charged VAT on the
+card (a line rate above 0 or a tax amount), the export stops with `ORDER_TAX_MISMATCH`. The
+accountant sets the product's accounting account (for example a customer advances or
+other liabilities account) in Dolibarr. Single-purpose vouchers (one kind of goods, VAT known at
+sale) are ordinary products: leave them out of `voucher_skus`.
+
+Paying an order with a gift card is a payment of that order, not a discount. The gift card is an
+aFina internal payment source: its captures are `PaymentCaptured` events with `provider` set to
+the source id, no provider account and no connection, and the method code `giftcard`. Map that
+method code like any other payment method, a `payment_method` mapping `giftcard` to a Dolibarr
+payment type id (for example a "Gift card" entry you add to the payment types dictionary).
+Without it the export waits with `UNMAPPED_PAYMENT_METHOD`. The VAT on the goods is on their own
+lines, as usual.
+
+## Paid orders only
+
+An order is exported only once it is fully paid: its payment status in the snapshot is one of
+`sales_order.paid_statuses` (sCommerce `3`, paid). A capture that leaves it partly paid, such as a
+gift card covering part of the total, succeeds without an export (receipt `skipped:
+awaiting_full_payment`) and makes no Dolibarr call. The capture that completes the payment exports
+the order, with that capture's payment method as the Dolibarr payment type.
+
+The shop learns about a capture from the same event, through aFina's sCommerce ledger consumer.
+While that consumer has not recorded the capture yet, the order still looks unpaid, so aDolibarr
+parks the delivery (aFina `DeliveryOutcome::park`, code `AWAITING_PAYMENT_RECORD`) instead of
+skipping it. A parked delivery uses up no attempts and never pauses the consumer; only later events
+of the same payment wait behind it. It waits on the shop order (`scommerce/order/<id>`): recording
+the capture changes the order's payment status, so aFina's order ingest publishes an
+`OrderUpdated` of that order, and that event wakes the delivery at once. aFina also checks it again
+after 1 minute, then 2, 4 and so on up to `delivery.park.recheck_max_minutes`, which covers a
+capture that leaves the payment status as it was. The deadline is aFina's default
+(`delivery.park.max_days`, 90 days); after it the delivery goes dead with `PARKED_EXPIRED`.
+
+A dead ledger delivery has not recorded the capture either, so the export stays parked with a
+reason and a park remedy that say so (aFina's deliveries list shows the remedy; `adolibarr.order`
+follows the ledger delivery as it is now): fix the ledger consumer and
+redeliver its delivery (consumer `afina/scommerce/ledger.v1`). The order update it makes wakes the
+aDolibarr delivery; it needs no redelivery of its own. To run a parked delivery by hand, use aFina's
+retry-now (`afina.delivery.retry_now`, `afina:deliveries retry-now`) or wake its subject
+(`afina.deliveries.wake`, `--subject=scommerce:order:<id>`).
+An empty `paid_statuses` exports on every qualifying capture, as before.
+
+If the Dolibarr order of an export was cancelled in Dolibarr before the export validated it, the
+export stops with `DOLIBARR_ORDER_CANCELLED` (permanent) and does not validate it or report it as
+exported. Reopen the order in Dolibarr and redeliver, or ignore the delivery if it should stay
+cancelled.
+
+## Cancelled and refunded orders
+
+When the shop order is cancelled and fully refunded (an aFina `OrderUpdated` whose status is one of
+`sales_order.cancel_statuses` and whose payment status is one of `sales_order.refunded_statuses`;
+sCommerce `9` canceled and `6` refunded), the exported Dolibarr order is cancelled. The order is read
+from the shop again first. Only the order this export created or adopted (its `ref_ext`) is touched,
+and only while it is validated, not invoiced and without shipments; otherwise the delivery fails
+with `ORDER_CANCEL_BLOCKED` and the operator cancels or credits it in Dolibarr. Replays are no-ops.
+
+A cancellation that arrives while the export of the order has created the Dolibarr draft but not
+validated it yet does not fail: the export might still validate the draft and overwrite the
+cancellation. It parks (`AWAITING_ORDER_EXPORT`, no attempts used) until the export finishes. No
+event follows an export, so aDolibarr wakes it itself when an export of the order ends
+(`adolibarr/order_export/<connection>:<environment>:<order>`); a newer change of the shop order
+wakes it too, and aFina's recheck covers a wake that came while it was running. It then cancels the
+validated order, or finds the export marked cancelled. If the export delivery is dead, fix and
+redeliver it; otherwise the cancellation waits up to aFina's park deadline. A draft that the export
+left on purpose (skip status, below), a draft without `auto_validate`, a foreign `ref_ext` and an
+order in conflict stay `ORDER_CANCEL_BLOCKED`.
+
+An export also reads the shop order again right before it validates the Dolibarr draft, since the
+order may have been cancelled while the draft was being created. If it is now cancelled and fully
+refunded, the draft is not validated and the export is marked cancelled (receipt outcome
+`cancelled_before_validation`); delete the draft in Dolibarr if it is not needed. If it is now
+deleted, in one of `sales_order.skip_statuses` or no longer in `sales_order.paid_statuses`, the
+draft stays unvalidated (receipt `skipped: order_status`, `order_deleted` or
+`awaiting_full_payment`). Once the order is no longer skipped, its next capture or a redelivery
+validates it; such a resumed export clears the skip before validating, so a cancellation meanwhile
+waits for it.
+
+Dolibarr's REST API has no cancel call, so the status is written with `PUT orders/{id}` and read
+back (`ORDER_CANCEL_FAILED` if Dolibarr did not keep it). This skips Dolibarr's `ORDER_CANCEL`
+trigger. An order whose validation moved stock (`STOCK_CALCULATE_ON_VALIDATE_ORDER`) is never
+cancelled this way (`ORDER_CANCEL_STOCK`): only Dolibarr's own Cancel returns the stock. Turn it off
+with `sales_order.cancel_on_refund = false`. An operator minimisation policy for this consumer that does
+not let `/status` and `/payment_status` through turns it off as well: order events are not
+subscribed or are skipped, and `adolibarr.status` says "cancellation off: minimisation policy lacks
+status fields".
