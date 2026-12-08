@@ -1311,6 +1311,8 @@ it('parks an unpaid-looking order while the shop has not recorded the same captu
         ->and($parked->status)->toBe(DeliveryStatus::PARKED)
         ->and((int) $parked->attempts)->toBe(0)
         ->and($parked->park_code)->toBe('AWAITING_PAYMENT_RECORD')
+        // The operator sees what to do meanwhile, as aFina's park remedy.
+        ->and($parked->remedy)->toBe('aDolibarr::global.error_awaiting_payment_record')
         // Woken by the order event: the first recheck would only come a minute later.
         ->and(Carbon::parse($parked->next_at)->equalTo(Carbon::now()))->toBeTrue()
         ->and(($stack->delivery)(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->status)->toBe(DeliveryStatus::SUCCEEDED)
@@ -1373,6 +1375,7 @@ it('keeps a capture whose shop ledger delivery is dead parked with a hint, and e
         ->and($parked->status)->toBe(DeliveryStatus::PARKED)
         ->and((int) $parked->attempts)->toBe(0)
         ->and($parked->park_reason)->toContain('is dead')->toContain(ADolibarrSubscriber::SHOP_LEDGER_CONSUMER)->toContain('redeliver')
+        ->and($parked->remedy)->toBe('aDolibarr::global.error_awaiting_payment_record_ledger_dead')
         ->and(Carbon::parse($parked->next_at)->greaterThan(Carbon::now()))->toBeTrue()
         ->and($dolibarr->creates)->toBe(0);
 
@@ -1939,6 +1942,7 @@ it('parks a cancellation that arrives while the export has not validated the dra
 
     expect($cancel->kind)->toBe('parked')
         ->and($cancel->code)->toBe('AWAITING_ORDER_EXPORT')
+        ->and($cancel->remedy)->toBe('aDolibarr::global.error_awaiting_order_export')
         ->and(array_map(fn ($s) => $s->key(), $cancel->wakeOn))->toBe(['adolibarr/order_export/' . ADOLIBARR_OCONN . ':live:1001', 'scommerce/order/1001'])
         ->and($dolibarr->cancels)->toBe(0)
         ->and($export->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'outcome' => 'exported']);
@@ -1985,6 +1989,7 @@ it('keeps a parked cancellation free of attempts and pauses, and the redelivered
         // Not due on its own: only the export can make it run now.
         ->and(Carbon::parse($parked->next_at)->greaterThan(Carbon::now()))->toBeTrue()
         ->and($parked->park_code)->toBe('AWAITING_ORDER_EXPORT')
+        ->and($parked->remedy)->toBe('aDolibarr::global.error_awaiting_order_export')
         ->and((int) $parked->attempts)->toBe(0)
         ->and(adolibarrPause($consumer)?->paused_at)->toBeNull()
         ->and($dolibarr->cancels)->toBe(0);

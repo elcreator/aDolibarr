@@ -2,12 +2,12 @@
 
 namespace Elcreator\aDolibarr\Mcp;
 
-use Carbon\Carbon;
 use Elcreator\aDolibarr\aDolibarrServiceProvider;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
+use Elcreator\aDolibarr\KernelSupport;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
@@ -17,23 +17,29 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryException;
+use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryOperations;
+use Elcreator\aFina\Delivery\DeliveryPark;
+use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\DeliveryRecord;
 use Elcreator\aFina\Delivery\DeliveryStatus;
-use Elcreator\aFina\Delivery\ErrorCode;
 use Elcreator\aFina\Delivery\Remedy;
+use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations as AfinaOperations;
 use Elcreator\aFina\Admin\WriteGate;
+use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Security\Permissions;
 use Illuminate\Container\Container;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * What every aDolibarr MCP tool does, as plain methods, following aFina's Admin\Operations: free of
@@ -80,15 +86,11 @@ final class Operations
         $connection = $this->connection($a);
         $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
         $settings = $this->settings($connection);
-        $deliveries = array_fill_keys([DeliveryStatus::QUEUED, DeliveryStatus::RUNNING, DeliveryStatus::RETRY, DeliveryStatus::DEAD, DeliveryStatus::SUCCEEDED], 0);
-
-        foreach (DB::table('afina_deliveries')->selectRaw('status, count(*) as n')->where('consumer_id', $consumer)->groupBy('status')->get() as $row) {
-            if (array_key_exists((string) $row->status, $deliveries)) {
-                $deliveries[(string) $row->status] = (int) $row->n;
-            }
-        }
+        $kernel = KernelSupport::of($this->app);
+        $supported = $kernel->supported();
 
         return [
+            'kernel' => ['supported' => $supported, 'minimum' => KernelSupport::MINIMUM, 'missing' => $kernel->missing()],
             'connection' => $this->connectionView($connection) + [
                 'key_source' => ($connection->config()['api_key_env'] ?? '') !== '' ? 'environment' : 'stored',
                 'site' => SyncScope::forConnection($connection, $this->config())->site,
@@ -97,8 +99,9 @@ final class Operations
             'consumer' => [
                 'id' => $consumer,
                 'registered' => in_array($consumer, $this->app->make(SubscriptionRegistry::class)->consumers(), true),
-                'pause' => $this->pause($consumer),
-                'deliveries' => $deliveries,
+                // An aFina too old for the read APIs has none of this to tell.
+                'pause' => $supported ? $this->pause($consumer) : null,
+                'deliveries' => $supported ? $this->deliveries($consumer)->statusCounts($consumer) : null,
             ],
             'export' => [
                 'export_on' => $settings->exportOn,
@@ -120,18 +123,16 @@ final class Operations
     public function unmapped(array $a): array
     {
         $this->access->require(Permissions::VIEW);
+        $this->requireKernel();
         $connection = $this->connection($a);
         $mappings = $this->app->make(MappingRepository::class);
-        $rows = DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
-            ->where('d.consumer_id', ADolibarrSubscriber::consumerId($connection->id(), $connection->environment()))
-            ->whereIn('d.status', [DeliveryStatus::DEAD, DeliveryStatus::RETRY])
-            ->where('d.last_error', 'like', '%[%:%]%')
-            ->orderByDesc('d.updated_at')->limit(500)
-            ->get(['d.id', 'd.status', 'd.last_error', 'd.error_code', 'e.payload']);
+        $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
+        $rows = $this->deliveries($consumer)->list(new DeliveryFilter(consumerId: $consumer, statuses: [DeliveryStatus::DEAD, DeliveryStatus::RETRY],
+            errorContains: '[', withPayload: true), DeliveryQueries::MAX_LIMIT);
         $missing = [];
 
         foreach ($rows as $row) {
-            if (preg_match_all(self::MAPPING_KEY, Remedy::fromRow($row->last_error, null)['error'], $m, PREG_SET_ORDER) < 1) {
+            if (preg_match_all(self::MAPPING_KEY, $row->error, $m, PREG_SET_ORDER) < 1) {
                 continue;
             }
 
@@ -144,7 +145,7 @@ final class Operations
                 $missing[$slot] ??= [
                     'domain' => $domain,
                     'key' => $key,
-                    'error_code' => self::code($row),
+                    'error_code' => $row->errorCode,
                     'lookup' => self::DOMAIN_LOOKUP[$domain],
                     'mapped_now' => $mappings->resolve(new MappingQuery($domain, $key, $connection->id(), $connection->environment())) !== null,
                     'deliveries' => ['dead' => 0, 'retry' => 0],
@@ -155,7 +156,7 @@ final class Operations
                 $missing[$slot]['orders'] = array_slice(array_values(array_unique([...$missing[$slot]['orders'], ...self::orders($row->payload)])), 0, 5);
 
                 if (count($missing[$slot]['sample_deliveries']) < 5) {
-                    $missing[$slot]['sample_deliveries'][] = (string) $row->id;
+                    $missing[$slot]['sample_deliveries'][] = $row->id;
                 }
             }
         }
@@ -213,14 +214,13 @@ final class Operations
     public function order(array $a): array
     {
         $this->access->require(Permissions::VIEW);
+        $this->requireKernel();
         $orderId = $this->orderId($a);
         $connection = $this->connection($a);
         $scope = SyncScope::forConnection($connection, $this->config());
         $binding = $this->app->make(ExternalReferenceRepository::class)->find($scope->reference(OrderExporter::ENTITY, 'order', $orderId));
         $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
-        $rows = $this->orderDeliveries($connection, $orderId, 10);
-        $parks = $this->parks($rows, $consumer, $orderId);
-        $deliveries = array_map(fn (object $row) => $this->deliveryView($row, $orderId, $parks[(string) $row->id] ?? null), $rows);
+        $deliveries = array_map(fn (DeliveryRecord $row) => $this->deliveryView($row, $orderId), $this->orderDeliveries($connection, $orderId, 10));
         $pause = $this->pause($consumer);
         $export = null;
         $remote = null;
@@ -296,6 +296,7 @@ final class Operations
     {
         $this->writeGate();
         $this->access->require(Permissions::MANAGE);
+        $this->requireKernel();
         $orderId = $this->orderId($a);
         $connection = $this->connection($a);
         $reason = $this->text($a, 'reason', 500);
@@ -311,7 +312,7 @@ final class Operations
             throw AdminFailure::notFound("No payment of order {$orderId} has reached aDolibarr on this connection.");
         }
 
-        $dead = array_values(array_filter($rows, static fn (object $row) => $row->status === DeliveryStatus::DEAD));
+        $dead = array_values(array_filter($rows, static fn (DeliveryRecord $row) => $row->status === DeliveryStatus::DEAD));
 
         if ($dead === []) {
             $latest = $this->deliveryView($rows[0], $orderId);
@@ -319,7 +320,7 @@ final class Operations
             throw AdminFailure::conflict("Order {$orderId} has no dead delivery to retry; the latest is {$latest['status']}.", ['delivery' => $latest]);
         }
 
-        $id = (string) $dead[0]->id;
+        $id = $dead[0]->id;
 
         try {
             $this->app->make(DeliveryOperations::class)->redeliver($id, $this->access->actorId(), $reason);
@@ -329,7 +330,7 @@ final class Operations
             throw AdminFailure::invalid('reason', $e->getMessage());
         }
 
-        return ['order' => $orderId, 'connection_id' => $connection->id(), 'delivery' => $id, 'previous_error_code' => self::code($dead[0]),
+        return ['order' => $orderId, 'connection_id' => $connection->id(), 'delivery' => $id, 'previous_error_code' => $dead[0]->errorCode,
             'status' => DeliveryStatus::QUEUED];
     }
 
@@ -472,10 +473,8 @@ final class Operations
      */
     private function shopCustomers(Connection $connection, array $ids): array
     {
-        return $ids === [] ? [] : DB::table('afina_external_refs')
-            ->where('provider', DolibarrConnector::ID)->where('connection_id', $connection->id())->where('environment', $connection->environment())
-            ->where('entity_type', 'customer')->whereIn('external_id', $ids)
-            ->pluck('external_id')->map(static fn ($id) => (string) $id)->all();
+        return $ids === [] ? [] : array_map(static fn (ExternalReference $ref) => $ref->externalId, $this->app->make(ExternalReferenceRepository::class)
+            ->reverseMany(DolibarrConnector::ID, 'customer', $ids, $connection->id(), $connection->environment()));
     }
 
     /**
@@ -536,102 +535,83 @@ final class Operations
     }
 
     /**
-     * Deliveries of this connection's consumer for the PaymentCaptured events that allocate the
-     * order, newest first. Found through the order's payments, as afina.deliveries does: the
-     * payload is a JSON column, not text to search.
-     *
-     * @return list<object>
-     */
-    /**
      * This consumer's deliveries of an order, newest first: the captures of its payments (export)
-     * and, with $cancels, its OrderUpdated events (cancellation).
+     * and, with $cancels, its OrderUpdated events (cancellation). Captures are found through the
+     * order's payments, as afina.deliveries does, and kept when their allocations name the order.
      *
-     * @return list<object>
+     * @return list<DeliveryRecord>
      */
     private function orderDeliveries(Connection $connection, string $orderId, int $limit, bool $cancels = true): array
     {
         $consumer = ADolibarrSubscriber::consumerId($connection->id(), $connection->environment());
-        $columns = ['d.id', 'd.status', 'd.attempts', 'd.last_error', 'd.remedy', 'd.error_code', 'd.remote_receipt', 'd.next_at', 'd.updated_at', 'd.created_at',
-            'e.event_id', 'e.event_type', 'e.payload'];
-        $payments = Schema::hasTable('afina_payments')
-            ? DB::table('afina_payments')->where('order_local_id', $orderId)->where('environment', $connection->environment())
-                ->orderByDesc('id')->limit(100)->pluck('uuid')->map(static fn ($uuid) => (string) $uuid)->all()
-            : [];
+        $deliveries = $this->deliveries($consumer);
+        $payments = $this->paymentIds($orderId, $connection->environment());
         $rows = [];
 
         if ($payments !== []) {
-            $captures = DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
-                ->where('d.consumer_id', $consumer)
-                ->where('e.event_type', PaymentCaptured::TYPE)
-                ->where('e.source_entity_type', PaymentCaptured::ENTITY)
-                ->whereIn('e.source_entity_id', $payments)
-                ->orderByDesc('d.updated_at')->orderByDesc('d.created_at')->limit(200)
-                ->get($columns);
-            $rows = array_values(array_filter($captures->all(), static fn (object $row) => in_array($orderId, self::orders($row->payload), true)));
+            $captures = $deliveries->list(new DeliveryFilter(consumerId: $consumer, eventType: PaymentCaptured::TYPE, entityType: PaymentCaptured::ENTITY,
+                entityIds: $payments, withPayload: true), 200);
+            // Already matched through the order's payments: one whose payload names no order (a policy without the
+            // order link, an unreadable event) stays, so its failure is seen.
+            $rows = array_values(array_filter($captures, static fn (DeliveryRecord $row) => ($orders = self::orders($row->payload)) === []
+                || in_array($orderId, $orders, true)));
         }
 
         if ($cancels) {
             // An order event names the shop order itself as its source entity.
-            $rows = [...$rows, ...DB::table('afina_deliveries as d')->join('afina_events as e', 'e.event_id', '=', 'd.event_id')
-                ->where('d.consumer_id', $consumer)
-                ->where('e.event_type', ADolibarrSubscriber::ORDER_UPDATED)
-                ->where('e.source', '!=', ADolibarrSubscriber::SOURCE)
-                ->where('e.source_entity_type', 'order')
-                ->where('e.source_entity_id', $orderId)
-                ->orderByDesc('d.updated_at')->orderByDesc('d.created_at')->limit($limit)
-                ->get($columns)->all()];
-            usort($rows, static fn (object $a, object $b) => [(string) $b->updated_at, (string) $b->created_at] <=> [(string) $a->updated_at, (string) $a->created_at]);
+            $rows = [...$rows, ...$deliveries->list(new DeliveryFilter(consumerId: $consumer, eventType: ADolibarrSubscriber::ORDER_UPDATED,
+                exceptSource: ADolibarrSubscriber::SOURCE, entityType: 'order', entityIds: [$orderId]), $limit)];
+            $at = static fn (DeliveryRecord $row) => [$row->updatedAt?->format('Y-m-d H:i:s.u') ?? '', $row->createdAt?->format('Y-m-d H:i:s.u') ?? ''];
+            usort($rows, static fn (DeliveryRecord $a, DeliveryRecord $b) => $at($b) <=> $at($a));
         }
 
         return array_slice($rows, 0, $limit);
     }
 
-    /**
-     * What aFina shows of the parked deliveries among these rows (code, reason, subjects, since, until,
-     * rechecks), by delivery id; also of one that went dead as PARKED_EXPIRED.
-     *
-     * @param list<object> $rows
-     * @return array<string, array<string, mixed>>
-     */
-    private function parks(array $rows, string $consumer, string $orderId): array
+    /** @return list<string> the ids of the order's payments in the environment, the subject of their captures */
+    private function paymentIds(string $orderId, string $environment): array
     {
-        $parked = array_filter($rows, static fn (object $row) => $row->status === DeliveryStatus::PARKED || ($row->error_code ?? null) === 'PARKED_EXPIRED');
+        $queries = $this->app->make(PaymentQueries::class);
+        $ids = [];
 
-        if ($parked === []) {
-            return [];
-        }
+        for ($offset = 0; ; $offset += PaymentQueries::MAX_LIMIT) {
+            $page = $queries->forOrder($orderId, $environment, limit: PaymentQueries::MAX_LIMIT, offset: $offset);
+            $ids = [...$ids, ...array_map(static fn (PaymentRecord $payment) => $payment->id, $page)];
 
-        $parks = [];
-        $listed = (new AfinaOperations($this->app, $this->access, $this->gate))->deliveries(['consumer' => $consumer, 'order' => $orderId, 'limit' => AfinaOperations::PAGE_LIMIT]);
-
-        foreach ((array) ($listed['deliveries'] ?? []) as $delivery) {
-            if (is_array($delivery) && is_array($delivery['park'] ?? null)) {
-                $parks[(string) $delivery['id']] = $delivery['park'];
+            if (count($page) < PaymentQueries::MAX_LIMIT) {
+                return $ids;
             }
         }
+    }
 
-        return $parks;
+    /**
+     * The kernel's delivery reads, with payloads as this consumer gets them. The container's Minimiser may have
+     * been built before this consumer's policy was installed, or the connection is not registered now (paused),
+     * so the policy is taken from the config as register() leaves it.
+     */
+    private function deliveries(string $consumer): DeliveryQueries
+    {
+        $minimisation = $this->app->bound('config') ? (array) $this->app['config']->get('cms.settings.aFina.minimisation', []) : [];
+
+        return new DeliveryQueries(Minimiser::fromConfig(ADolibarrSubscriber::minimisationFor($minimisation, $consumer)));
     }
 
     /**
      * One delivery: status, error code, translated remedy and the mapping it waits for, and aFina's
      * park of a parked one; never the error text.
-     *
-     * @param array<string, mixed>|null $park
      */
-    private function deliveryView(object $row, string $orderId, ?array $park = null): array
+    private function deliveryView(DeliveryRecord $row, string $orderId): array
     {
-        $code = self::code($row);
-        $failure = Remedy::fromRow($row->last_error, $row->remedy);
-        $remedy = $failure['remedy'] !== '' ? Remedy::text($failure['remedy']) : (self::remedy($code) ?? '');
+        $code = $row->errorCode;
+        $remedy = $row->remedy !== '' ? Remedy::text($row->remedy) : (self::remedy($code) ?? '');
 
-        // One park code for both; the remedy tells a dead shop ledger delivery apart.
-        if ($row->status === DeliveryStatus::PARKED && $code === ADolibarrSubscriber::AWAITING_PAYMENT_RECORD
-            && ADolibarrSubscriber::shopLedgerStatus((string) $row->event_id) === DeliveryStatus::DEAD) {
-            $remedy = self::remedy('AWAITING_PAYMENT_RECORD_LEDGER_DEAD') ?? $remedy;
+        // One park code for both; the remedy follows the shop ledger delivery as it is now, not as it was when parked.
+        if ($row->status === DeliveryStatus::PARKED && $code === ADolibarrSubscriber::AWAITING_PAYMENT_RECORD) {
+            $dead = ADolibarrSubscriber::shopLedgerStatus($row->eventId, $this->deliveries($row->consumerId)) === DeliveryStatus::DEAD;
+            $remedy = self::remedy($dead ? 'AWAITING_PAYMENT_RECORD_LEDGER_DEAD' : ADolibarrSubscriber::AWAITING_PAYMENT_RECORD) ?? $remedy;
         }
 
-        $receipt = json_decode((string) $row->remote_receipt, true);
+        $receipt = $row->receipt;
         $outcome = null;
 
         foreach ([...(array) ($receipt['exports'] ?? []), $receipt['cancel'] ?? null] as $export) {
@@ -646,18 +626,36 @@ final class Operations
         }
 
         return [
-            'id' => (string) $row->id,
-            'event' => (string) $row->event_id,
-            'kind' => ($row->event_type ?? '') === ADolibarrSubscriber::ORDER_UPDATED ? 'cancel' : 'export',
-            'status' => (string) $row->status,
-            'attempts' => (int) $row->attempts,
+            'id' => $row->id,
+            'event' => $row->eventId,
+            'kind' => $row->eventType === ADolibarrSubscriber::ORDER_UPDATED ? 'cancel' : 'export',
+            'status' => $row->status,
+            'attempts' => $row->attempts,
             'error_code' => $row->status === DeliveryStatus::SUCCEEDED ? null : $code,
-            'mapping' => preg_match(self::MAPPING_KEY, $failure['error'], $m) === 1 ? ['domain' => $m[1], 'key' => $m[2]] : null,
+            'mapping' => preg_match(self::MAPPING_KEY, $row->error, $m) === 1 ? ['domain' => $m[1], 'key' => $m[2]] : null,
             'remedy' => $remedy === '' || Remedy::isKey($remedy) ? null : $remedy,
             'outcome' => $outcome,
             // For a parked delivery: its next check, sooner when an awaited event wakes it.
-            'next_at' => in_array($row->status, DeliveryStatus::DUE, true) && $row->next_at !== null ? Carbon::parse($row->next_at)->utc()->format('Y-m-d\TH:i:s.v\Z') : null,
-            'park' => $park,
+            'next_at' => self::time($row->nextAt),
+            // Kept on one that went dead as PARKED_EXPIRED too.
+            'park' => $row->park !== null && ($row->status === DeliveryStatus::PARKED || $code === 'PARKED_EXPIRED') ? self::parkView($row->park) : null,
+        ];
+    }
+
+    /**
+     * What aFina shows of a park: code, reason, subjects (`source/entity_type/entity_id`), since, until and rechecks.
+     *
+     * @return array{code: string, reason: string, waits_for: list<string>, since: ?string, until: ?string, rechecks: int}
+     */
+    private static function parkView(DeliveryPark $park): array
+    {
+        return [
+            'code' => $park->code,
+            'reason' => $park->reason,
+            'waits_for' => array_map(static fn (Subject $subject) => $subject->key(), $park->waitsFor),
+            'since' => self::time($park->since),
+            'until' => self::time($park->until),
+            'rechecks' => $park->rechecks,
         ];
     }
 
@@ -669,17 +667,21 @@ final class Operations
      */
     private function pause(string $consumer): array
     {
-        $row = Schema::hasTable('afina_consumer_pauses') ? DB::table('afina_consumer_pauses')->where('consumer_id', $consumer)->first() : null;
-        $paused = $row !== null && $row->paused_at !== null;
-        $time = static fn (mixed $value): ?string => $value === null || $value === '' ? null : Carbon::parse($value)->utc()->format('Y-m-d\TH:i:s.v\Z');
+        $pause = $this->deliveries($consumer)->pause($consumer);
 
         return [
-            'paused' => $paused,
-            'reason' => $paused && $row->reason !== null ? (string) $row->reason : null,
-            'paused_at' => $paused ? $time($row->paused_at) : null,
-            'next_probe_at' => $paused ? $time($row->probe_at) : null,
-            'waits' => (int) ($row->waits ?? 0),
+            'paused' => $pause->paused,
+            'reason' => $pause->reason,
+            'paused_at' => self::time($pause->pausedAt),
+            'next_probe_at' => self::time($pause->nextProbeAt),
+            'waits' => $pause->waits,
         ];
+    }
+
+    /** UTC with milliseconds, as aFina's tools show times. */
+    private static function time(?\DateTimeImmutable $time): ?string
+    {
+        return $time?->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s.v\Z');
     }
 
     /** @param list<array<string, mixed>> $deliveries newest first */
@@ -715,22 +717,16 @@ final class Operations
         };
     }
 
-    /** @return list<string> order ids the PaymentCaptured payload allocates */
-    private static function orders(mixed $payload): array
+    /**
+     * @param array<string, mixed>|null $payload a PaymentCaptured payload as the consumer's policy shows it
+     * @return list<string> order ids its allocations name
+     */
+    private static function orders(?array $payload): array
     {
-        $data = json_decode((string) $payload, true);
-
         return array_values(array_unique(array_filter(array_map(
             static fn ($a) => is_array($a) ? (string) ($a['order_local_id'] ?? '') : '',
-            is_array($data['allocations'] ?? null) ? $data['allocations'] : [],
+            is_array($payload['allocations'] ?? null) ? $payload['allocations'] : [],
         ), static fn (string $id) => $id !== '')));
-    }
-
-    private static function code(object $row): ?string
-    {
-        $code = (string) ($row->error_code ?? '');
-
-        return $code !== '' ? $code : ErrorCode::of(Remedy::fromRow($row->last_error, null)['error']);
     }
 
     /** The translated operator message of an aDolibarr error code; null when there is none. */
@@ -779,6 +775,16 @@ final class Operations
     private function config(): array
     {
         return $this->app->bound('config') ? (array) $this->app['config']->get('cms.settings.' . aDolibarrServiceProvider::NAME, []) : [];
+    }
+
+    /** Refuses with what is missing when the installed aFina lacks the kernel APIs these reads call. */
+    private function requireKernel(): void
+    {
+        $kernel = KernelSupport::of($this->app);
+
+        if (!$kernel->supported()) {
+            throw new AdminFailure('adolibarr.afina_too_old', $kernel->message(), 503, ['minimum' => KernelSupport::MINIMUM, 'missing' => $kernel->missing()]);
+        }
     }
 
     /** The channel's own gate for changes (the tools refuse writes their eMCP cannot gate). */

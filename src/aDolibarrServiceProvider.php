@@ -34,9 +34,13 @@ use Illuminate\Http\Client\Factory;
  */
 class aDolibarrServiceProvider extends ServiceProvider
 {
-    /** Translation namespace, and the config key under `cms.settings`. */
+    /**
+     * aFina's sCommerce adapter, the order source of an aFina from before it bound OrderProviderInterface (K37).
+     * This fallback goes once composer requires an aFina release with that binding.
+     */
     private const SCOMMERCE_ADAPTER = 'Elcreator\aFina\SCommerce\SCommerceAdapter';
 
+    /** Translation namespace, and the config key under `cms.settings`. */
     public const NAME = 'aDolibarr';
     public const VERSION = '0.1.0';
 
@@ -53,6 +57,7 @@ class aDolibarrServiceProvider extends ServiceProvider
                 (array) ($config['client'] ?? []),
                 (int) ($config['health']['budget'] ?? 5),
                 max(1, (int) ($config['health']['liveness_timeout'] ?? 5)),
+                KernelSupport::of($app),
             );
         });
 
@@ -87,9 +92,17 @@ class aDolibarrServiceProvider extends ServiceProvider
             return;
         }
 
+        $kernel = KernelSupport::of($app);
+
+        if (!$kernel->supported()) {
+            self::logError($app, $kernel->message());
+
+            return;
+        }
+
         try {
             // A fresh install has no kernel tables yet.
-            if (!$app['db']->connection()->getSchemaBuilder()->hasTable('afina_connections')) {
+            if (!ConnectionRepository::installed()) {
                 return;
             }
 
@@ -111,6 +124,15 @@ class aDolibarrServiceProvider extends ServiceProvider
         }
     }
 
+    private static function logError(Container $app, string $message): void
+    {
+        if ($app->bound('log')) {
+            $app->make('log')->error($message);
+        } elseif (function_exists('report')) {
+            report(new \RuntimeException($message));
+        }
+    }
+
     /** Everything that needs the API key or the shop is built on first use, not at registration. */
     private function subscriber(Connection $connection, Container $app): ADolibarrSubscriber
     {
@@ -119,7 +141,7 @@ class aDolibarrServiceProvider extends ServiceProvider
         $settings = OrderExportSettings::forConnection($config, $connection->config());
 
         $exporter = static function () use ($app, $connection, $config, $scope, $settings): OrderExporter {
-            // aFina binds only the concrete adapter (and only when sCommerce is present), not the interface.
+            // The bound interface wins; an older aFina binds only the concrete adapter, and only with sCommerce.
             $shopId = match (true) {
                 $app->bound(OrderProviderInterface::class) => OrderProviderInterface::class,
                 $app->bound(self::SCOMMERCE_ADAPTER) => self::SCOMMERCE_ADAPTER,
