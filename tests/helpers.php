@@ -43,9 +43,11 @@ function adolibarrBoot(): Container
 
     $files = glob(ADOLIBARR_AFINA_PATH . '/database/migrations/*.php') ?: [];
     sort($files);
+    // Each require of a migration declares a new anonymous class that is never freed: load each once.
+    static $migrations = [];
 
     foreach ($files as $file) {
-        (require $file)->up();
+        ($migrations[$file] ??= require $file)->up();
     }
 
     return $container;
