@@ -29,9 +29,9 @@ shop orders to Dolibarr sales orders.
 - Dolibarr with the REST API enabled and an API key of a dedicated API user
 - Optional: eMCP (`evolution-cms/emcp`) for the [MCP tools](docs/mcp.md)
 
-It needs an aFina with K37 (the kernel binds `OrderProviderInterface`) and K39 (the read APIs for
-deliveries, pauses, references and payments). aFina has no release tags yet, so composer cannot enforce
-this. On an older aFina, aDolibarr registers no consumer and logs one error that says what is missing.
+It needs aFina 0.1.0 or newer, which has the `OrderProviderInterface` binding and the read APIs for
+deliveries, pauses, references and payments. The composer requirement is still `@dev`, so composer does not
+enforce this yet. On an older aFina, aDolibarr registers no consumer and logs one error that says what is missing.
 "Test connection" fails with `AFINA_TOO_OLD`, and `adolibarr.status` shows the same under `kernel`.
 
 ## Install
