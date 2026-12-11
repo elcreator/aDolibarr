@@ -7,7 +7,7 @@
  * API keys never belong here: they are stored encrypted with the connection.
  */
 return [
-    'enable' => (bool) env('ADOLIBARR_ENABLE', true),
+    'enabled' => (bool) env('ADOLIBARR_ENABLED', true),
 
     // Shop identifier inside Dolibarr `ref_ext` values; a connection may override it with its own `site`.
     'site' => 'default',

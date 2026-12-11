@@ -80,6 +80,18 @@ Public defaults live in `config/aDolibarr.php`; override them in
 
 More clips of aDolibarr on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand: [docs/videos.md](docs/videos.md).
 
+## Turning the package off
+
+Set `enabled` to `false` (environment `ADOLIBARR_ENABLED=false`) to switch the package off. It then
+registers no connector, no order consumers and no MCP tools. Migrations, the published config and
+translations stay. The package stores no personal data of its own, so there are no erasure or export
+listeners to keep.
+
+Orders published while the package is off are not queued for it and do not arrive after it is switched
+back on. To stop only temporarily, pause the package's consumer in aFina's Manager (Deliveries) or
+disable the connection with `afina:connection:disable`: the queue keeps growing meanwhile. For a staging
+copy of a live site, set `ADOLIBARR_ENABLED=false`.
+
 ## Contributing
 
 Bug reports and pull requests are welcome on GitHub. Run the tests with:
