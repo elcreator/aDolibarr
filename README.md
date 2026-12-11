@@ -1,6 +1,6 @@
 # aDolibarr
 
-aDolibarr helps Evolution CMS shop owners keep their books in Dolibarr without retyping orders by exporting every fully paid shop order as one validated Dolibarr sales order through the aFina integration kernel.
+aDolibarr helps Evolution CMS shop owners keep their books in Dolibarr without retyping orders by exporting every fully paid shop order as one validated Dolibarr sales order through the [aFina](https://github.com/elcreator/aFina) integration kernel.
 
 [![Dolibarr sales order](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/37-dolibarr-sales-order.webp)](https://raw.githubusercontent.com/elcreator/videoassets/main/evo-shop-demo/37-dolibarr-sales-order.mp4)
 
@@ -22,6 +22,7 @@ The export is idempotent (found again by `ref_ext`), keeps the shop's VAT and to
   code is typed instead.
 - Optional MCP tools for AI agents through eMCP, with aFina's permissions and no secrets or
   customer data in answers.
+- **Works with:** [aZoho](https://github.com/elcreator/aZoho), the accounting companion on the same aFina kernel.
 
 ## Requirements
 
@@ -77,7 +78,7 @@ Public defaults live in `config/aDolibarr.php`; override them in
 
 ## Videos
 
-More clips of aDolibarr on the evo-shop-demo stand: [docs/videos.md](docs/videos.md).
+More clips of aDolibarr on the [evo-shop-demo](https://github.com/elcreator/evo-shop-demo) stand: [docs/videos.md](docs/videos.md).
 
 ## Contributing
 

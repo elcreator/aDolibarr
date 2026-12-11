@@ -1,6 +1,6 @@
 {
   "name": "elcreator/adolibarr",
-  "description": "aDolibarr — Dolibarr ERP connector for Evolution CMS, built on the aFina integration kernel.",
+  "description": "aDolibarr helps Evolution CMS shop owners keep their books in Dolibarr without retyping orders by exporting every fully paid shop order as one validated Dolibarr sales order through the aFina integration kernel.",
   "type": "evolutioncms-plugin",
   "keywords": ["evo", "evocms", "evolution-cms", "dolibarr", "erp", "integration"],
   "license": "GPL-3.0-or-later",
