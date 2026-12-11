@@ -1,6 +1,6 @@
 # Order export
 
-Back to the [README](../README.md). Connection and mappings: [Configuration](configuration.md).
+Back to the [README](../README.md). Connection and mappings: [Configuration](configuration.md). All options: [Configuration reference](configuration.md#reference).
 
 ## Order lines
 
