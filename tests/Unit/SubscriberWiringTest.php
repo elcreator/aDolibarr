@@ -110,9 +110,7 @@ it('keeps an operator-configured policy for the same consumer', function () {
 
 it('skips the integration when it is switched off', function () {
     adolibarrConnect($this->connections, 'acme');
-    $this->app['config']->set('cms.settings.aDolibarr.enable', false);
-
-
+    $this->app['config']->set('cms.settings.aDolibarr.enabled', false);
     expect(adolibarrRegistry($this->app)->handledConsumers())->toBe([]);
 });
 
@@ -296,4 +294,21 @@ it('does not build the kernel Minimiser while it subscribes, so every policy is 
 
         expect($view->payload)->toHaveKey('allocations');
     }
+});
+
+it('registers nothing in the kernel when switched off, and everything when on', function () {
+    adolibarrConnect($this->connections, 'acme');
+    $this->app['config']->set('cms.settings.aDolibarr.enabled', false);
+    $this->app->singleton(Elcreator\aFina\Connectors\ConnectorRegistry::class);
+
+    expect(adolibarrRegistry($this->app)->handledConsumers())->toBe([])
+        ->and($this->app->make(Elcreator\aFina\Connectors\ConnectorRegistry::class)->has('dolibarr'))->toBeFalse()
+        ->and($this->app->bound(Elcreator\aDolibarr\Connection\DolibarrConnector::class))->toBeFalse();
+
+    $this->app['config']->set('cms.settings.aDolibarr.enabled', true);
+    $this->app->forgetInstance(SubscriptionRegistry::class);
+    $this->app->forgetInstance(Elcreator\aFina\Connectors\ConnectorRegistry::class);
+
+    expect(adolibarrRegistry($this->app)->handledConsumers())->not->toBe([])
+        ->and($this->app->make(Elcreator\aFina\Connectors\ConnectorRegistry::class)->has('dolibarr'))->toBeTrue();
 });

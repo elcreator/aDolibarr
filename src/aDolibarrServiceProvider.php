@@ -48,6 +48,11 @@ class aDolibarrServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(dirname(__DIR__) . '/config/aDolibarr.php', 'cms.settings.' . self::NAME);
 
+        // Off: nothing is registered with the kernel. The package keeps no data-subject listeners.
+        if (!$this->enabled()) {
+            return;
+        }
+
         $this->app->singleton(DolibarrConnector::class, function ($app) {
             $config = (array) $app['config']->get('cms.settings.' . self::NAME);
 
@@ -88,10 +93,6 @@ class aDolibarrServiceProvider extends ServiceProvider
     /** One order-export subscriber per active Dolibarr connection; a site without any changes nothing. */
     private function subscribe(SubscriptionRegistry $registry, Container $app): void
     {
-        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enable', true)) {
-            return;
-        }
-
         $kernel = KernelSupport::of($app);
 
         if (!$kernel->supported()) {
@@ -175,9 +176,19 @@ class aDolibarrServiceProvider extends ServiceProvider
         return new ADolibarrSubscriber($exporter, $scope, $settings, $liveness, $app->bound(Parking::class) ? $app->make(Parking::class) : null);
     }
 
+    private function enabled(): bool
+    {
+        return (bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true);
+    }
+
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+
+        if (!$this->enabled()) {
+            return;
+        }
+
         $this->registerMcpTools();
     }
 

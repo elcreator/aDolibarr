@@ -106,7 +106,7 @@ changed environment variable also needs a restart of the process that reads it.
 
 | Option | Set in | Type, default | Meaning |
 | --- | --- | --- | --- |
-| `enable` | Config file; environment `ADOLIBARR_ENABLE` | bool, `true` | `false` registers no order consumers. |
+| `enabled` | Config file; environment `ADOLIBARR_ENABLED` | bool, `true` | `false` switches the package off: it registers no connector, order consumers or MCP tools. Migrations, config and translations stay. See [Turning the package off](../README.md#turning-the-package-off). |
 | `identity.hmac_key` | Config file; environment `ADOLIBARR_HMAC_KEY` | string, empty | Key of the guest customer `ref_ext` HMAC. See [Order export](export.md). |
 | `mcp.enabled` | Config file; environment `ADOLIBARR_MCP_ENABLE` | bool, `true` | Offers the `adolibarr.*` tools when eMCP is installed. See [MCP tools](mcp.md). |
 | `mcp.server` | Config file | string, empty | eMCP server handle. Empty uses aFina's `cms.settings.aFina.mcp.server`. |
