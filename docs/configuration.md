@@ -1,6 +1,8 @@
 # Configuration
 
 Back to the [README](../README.md). How orders are exported: [Order export](export.md).
+Every option of this package is listed in the [Reference](#reference) at the end. Options of the aFina
+kernel are in [aFina's configuration reference](https://github.com/elcreator/aFina/blob/main/docs/configuration.md).
 
 ## Connection
 
@@ -63,3 +65,108 @@ id from Dolibarr's dictionary. Typing a product ref, a dictionary code or a ware
 is refused, with the matching id as `suggested_value`. Tax values are checked for shape only. If
 the check fails nothing is saved: `afina.mapping_unchecked` with reason `unavailable` (Dolibarr
 down), `permission_denied` (key rejected, missing right or disabled module) or `failed`.
+
+## Reference
+
+All options of this package in one place. The column "Set in" says where an option lives:
+
+- **Config file**: `core/custom/config/cms/settings/aDolibarr.php`. It is merged over the package defaults
+  in `config/aDolibarr.php`, so list only the keys you change. Keys are written as dot keys below.
+- **Environment**: an environment variable that the default config reads.
+- **Connection**: a setting stored with one connection. [Connection](#connection) lists the four ways to
+  set it. "Manager" means the connection form in Modules > aFina > Connections.
+
+The manager has no tab of its own for aDolibarr. The package registers no snippets, plugins, permissions or
+system settings. The `adolibarr.*` MCP tools use aFina's permissions.
+
+### Precedence
+
+- A connection setting wins over the same key in the config file. This holds for `site`, the `client`
+  keys (`api_path`, `timeout`, `connect_timeout`, `read_retries`, `verify_tls`) and the sections
+  `sales_order`, `tax`, `currency` and `stock`. Sections are merged key by key.
+- `api_key_env` wins over a stored `api_key`.
+- An environment variable only fills the default of its config key. A value written in the config file
+  replaces it.
+- With `identity.hmac_key` empty, the key is derived from the connection id.
+
+### Restart
+
+The config file and the list of connections are read when the application boots. After changing either,
+restart queue workers and other long-running PHP processes, and clear the config cache if you use one. A
+changed environment variable also needs a restart of the process that reads it.
+
+### Switches and environment
+
+| Option | Set in | Type, default | Meaning |
+| --- | --- | --- | --- |
+| `enable` | Config file; environment `ADOLIBARR_ENABLE` | bool, `true` | `false` registers no order consumers. |
+| `identity.hmac_key` | Config file; environment `ADOLIBARR_HMAC_KEY` | string, empty | Key of the guest customer `ref_ext` HMAC. See [Order export](export.md). |
+| `mcp.enabled` | Config file; environment `ADOLIBARR_MCP_ENABLE` | bool, `true` | Offers the `adolibarr.*` tools when eMCP is installed. See [MCP tools](mcp.md). |
+| `mcp.server` | Config file | string, empty | eMCP server handle. Empty uses aFina's `cms.settings.aFina.mcp.server`. |
+
+### Connection fields
+
+| Field | Set in | Type, default | Meaning |
+| --- | --- | --- | --- |
+| `label` | Connection (manager, console, site config) | string | Display name. |
+| `base_url` | Connection (manager, console, site config) | string, required | Dolibarr URL. https only unless `allow_http`. |
+| `api_key` | Connection (manager, console credentials) | secret string, required | API key, stored encrypted. Not needed with `api_key_env`. |
+| `api_key_env` | Connection (site config, console, agent tool; not in the manager form) | string | Name of an environment variable that holds the API key. |
+| `allow_http` | Connection (manager, console, site config) | bool, `false` | Permits plain http. Demos only. |
+| `api_path` | Connection; default `client.api_path` | string, `/api/index.php` | Dolibarr REST path. |
+| `verify_tls` | Connection; default `client.verify_tls` | bool, `true` | Verify the TLS certificate. |
+| `timeout` | Connection; default `client.timeout` | int seconds, `20` | Request timeout. |
+| `connect_timeout` | Connection; default `client.connect_timeout` | int seconds, `5` | Connect timeout. |
+| `read_retries` | Connection; default `client.read_retries` | int, `2` | Retries of read requests. |
+| `site` | Connection (not in the manager form); default `site` | string, `default` | Shop identifier in `ref_ext` (`evo:<site>:order:<id>`). |
+
+### Config file keys
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `site` | string, `default` | Default of the connection's `site`. |
+| `client.api_path` | string, `/api/index.php` | Default of the connection's `api_path`. |
+| `client.timeout` | int, `20` | Default of the connection's `timeout`, seconds. |
+| `client.connect_timeout` | int, `5` | Default of the connection's `connect_timeout`, seconds. |
+| `client.read_retries` | int, `2` | Default of the connection's `read_retries`. |
+| `client.verify_tls` | bool, `true` | Default of the connection's `verify_tls`. |
+| `health.budget` | int, `5` | Whole "Test connection" budget, seconds. |
+| `health.liveness_timeout` | int, `5` | Timeout of the `GET /status` check that runs before a timeout pauses the export, seconds. See [Retries and outages](troubleshooting.md). |
+| `health.liveness_ttl` | int, `0` | How long a worker reuses that answer, seconds. `0` checks every time. |
+| `currency.mode` | string, `main_only` | The order currency must be Dolibarr's main currency. See [Currency](#currency). |
+| `currency.main` | string, empty | Main currency code. Empty reads it from Dolibarr. |
+| `stock.default_warehouse` | string, `default` | Key of the warehouse mapping used to validate orders. |
+| `tax.prices_include_tax` | bool, `true` | Shop prices include tax. |
+| `tax.mode` | string, `mapping` | `mapping` uses each line's rate and code, else the `tax_rate` mapping. `none` uses 0 %. |
+
+### Order export keys
+
+The `sales_order.*` keys can also be set per connection. What each one does is in [Order export](export.md).
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `sales_order.export_on` | string, `payment_captured` | Export trigger: `payment_captured`, `order_created` or `manual`. Only `payment_captured` is handled so far. |
+| `sales_order.export_on_by_payment_method` | map, `[]` | Payment method code => trigger. |
+| `sales_order.export_on_kinds` | list, `deposit`, `final`, `manual` | Ledger kinds of `PaymentCaptured` that export the order. |
+| `sales_order.skip_statuses` | list, `0`, `9`, `13` | Order statuses never exported. |
+| `sales_order.paid_statuses` | list, `3` | Payment statuses of a fully paid order. Empty exports on every qualifying capture. |
+| `sales_order.cancel_on_refund` | bool, `true` | Cancel the Dolibarr order when the shop order is cancelled and fully refunded. |
+| `sales_order.cancel_statuses` | list, `9` | Order statuses that count as cancelled. |
+| `sales_order.refunded_statuses` | list, `6` | Payment statuses that count as refunded. |
+| `sales_order.unmapped_line` | string, `fail` | `fail` blocks the export on an unlinked SKU. `free_text` makes a line without product. |
+| `sales_order.voucher_skus` | list, `[]` | SKUs of gift cards. A trailing `*` matches a prefix. |
+| `sales_order.shipping_product_ref` | string, `SHIPPING` | Dolibarr product ref of the shipping line. |
+| `sales_order.adjustment_product_ref` | string, `ADJUSTMENT` | Dolibarr product ref of the adjustment line. |
+| `sales_order.adjustment_label` | string, `Price adjustment (EVO)` | Label of the adjustment line. |
+| `sales_order.total_tolerance` | string, `0.01` | Allowed difference between order total and lines. |
+| `sales_order.total_mismatch` | string, `adjustment_line` | `adjustment_line` or `fail`. |
+| `sales_order.auto_validate` | bool, `true` | Validate the order in Dolibarr after creating it. |
+| `sales_order.note_public_template` | string | Public note. Placeholders: `{delivery.<key>}`, `{user.<key>}`, `{reference}`, `{id}`, `{payment_method}`. |
+| `sales_order.note_private_template` | string | Private note, same placeholders. |
+
+### aFina options
+
+The consumer's minimisation policy lives in aFina's config, `cms.settings.aFina.minimisation.recipients`
+(see [Minimisation policy](#minimisation-policy)). Everything else about connections, mappings, delivery
+and retries is set in aFina: see its
+[configuration reference](https://github.com/elcreator/aFina/blob/main/docs/configuration.md).

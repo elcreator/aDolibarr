@@ -69,7 +69,7 @@ Public defaults live in `config/aDolibarr.php`; override them in
 ## Documentation
 
 - [Configuration](docs/configuration.md): the connection and its settings, the minimisation
-  policy, the currency and mapping values.
+  policy, the currency and mapping values, and a [reference of every option](docs/configuration.md#reference).
 - [Order export](docs/export.md): order lines, taxes, gift cards, paid orders only, cancelled and
   refunded orders.
 - [Retries and outages](docs/troubleshooting.md): refused writes, Dolibarr outages and timeouts.
