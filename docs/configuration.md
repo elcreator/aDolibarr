@@ -71,7 +71,9 @@ down), `permission_denied` (key rejected, missing right or disabled module) or `
 All options of this package in one place. The column "Set in" says where an option lives:
 
 - **Config file**: `core/custom/config/cms/settings/aDolibarr.php`. It is merged over the package defaults
-  in `config/aDolibarr.php`, so list only the keys you change. Keys are written as dot keys below.
+  in `config/aDolibarr.php` by top-level key only: a section you return (for example `sales_order`)
+  replaces the whole default section. Copy the whole section and change the keys you need. Keys are
+  written as dot keys below.
 - **Environment**: an environment variable that the default config reads.
 - **Connection**: a setting stored with one connection. [Connection](#connection) lists the four ways to
   set it. "Manager" means the connection form in Modules > aFina > Connections.
@@ -83,7 +85,12 @@ system settings. The `adolibarr.*` MCP tools use aFina's permissions.
 
 - A connection setting wins over the same key in the config file. This holds for `site`, the `client`
   keys (`api_path`, `timeout`, `connect_timeout`, `read_retries`, `verify_tls`) and the sections
-  `sales_order`, `tax`, `currency` and `stock`. Sections are merged key by key.
+  `sales_order`, `tax`, `currency` and `stock`. Sections are merged key by key with
+  `array_replace_recursive()`.
+- A list in a connection section replaces the config file's items by position and cannot remove items.
+  For example, `paid_statuses: []` on a connection keeps the config file's `[3]`, and `[5]` over `[3, 4]`
+  gives `[5, 4]`. To give one connection a shorter or empty list, put that list in the config file and
+  set the longer lists on the connections that need them.
 - `api_key_env` wins over a stored `api_key`.
 - An environment variable only fills the default of its config key. A value written in the config file
   replaces it.
