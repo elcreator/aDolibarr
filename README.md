@@ -88,8 +88,7 @@ translations stay. The package stores no personal data of its own, so there are 
 listeners to keep.
 
 Orders published while the package is off are not queued for it and do not arrive after it is switched
-back on. To stop only temporarily, pause the package's consumer in aFina's Manager (Deliveries) or
-disable the connection with `afina:connection:disable`: the queue keeps growing meanwhile. For a staging
+back on. To stop only temporarily, pause the package's consumer in aFina's Manager (Deliveries): the queue keeps growing meanwhile. For a staging
 copy of a live site, set `ADOLIBARR_ENABLED=false`.
 
 ## Contributing
