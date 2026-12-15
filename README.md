@@ -55,7 +55,7 @@ Public defaults live in `config/aDolibarr.php`; override them in
 
 1. In Dolibarr, create a dedicated API user and its API key.
 2. In the EVO manager, open Modules > aFina > Connections > *Add connection*, pick `dolibarr`,
-   enter the `base_url` and the `api_key` and run *Create and check*. The other ways (site config,
+   enter a short account name (such as `main`), the `base_url` and the `api_key` and run *Create and check*. The other ways (site config,
    console, agent tool) and every setting are in [Configuration](docs/configuration.md#connection).
 3. If the API user has no admin rights, set the main currency in config
    ([Currency](docs/configuration.md#currency)).

@@ -17,6 +17,10 @@ return [
     'field_connect_timeout' => 'Connect timeout, seconds',
     'field_read_retries' => 'Retries for read requests',
     'field_api_key' => 'API key',
+    'field_account_help' => 'A short name for this Dolibarr, such as main: letters, digits, dots, dashes or underscores. It cannot be changed later.',
+    'field_base_url_help' => 'The address you open Dolibarr at, starting with https:// and without /api.',
+    'field_api_path_help' => 'Leave empty for /api/index.php.',
+    'field_api_key_help' => 'From the card of the API user in Dolibarr. The REST API module must be enabled there.',
 
     'health_ok' => 'Connected to Dolibarr :version.',
     'health_settings' => 'Connection settings',

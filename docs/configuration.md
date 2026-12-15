@@ -115,6 +115,7 @@ changed environment variable also needs a restart of the process that reads it.
 
 | Field | Set in | Type, default | Meaning |
 | --- | --- | --- | --- |
+| Account | Connection (manager, console, site config as `account_key`) | string, required | Your short name for this Dolibarr, such as `main`: letters, digits, dots, dashes or underscores, at most 64. Fixed once created. |
 | `label` | Connection (manager, console, site config) | string | Display name. |
 | `base_url` | Connection (manager, console, site config) | string, required | Dolibarr URL. https only unless `allow_http`. |
 | `api_key` | Connection (manager, console credentials) | secret string, required | API key, stored encrypted. Not needed with `api_key_env`. |

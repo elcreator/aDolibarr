@@ -20,6 +20,9 @@ use Illuminate\Http\Client\Factory;
 final class DolibarrConnector implements ConnectorInterface, MappingValueValidator
 {
     public const ID = 'dolibarr';
+    /** The owner's short name for the connection; Dolibarr itself knows no account. */
+    public const ACCOUNT_PATTERN = '[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}';
+    private const URL_PATTERN = '[Hh][Tt][Tt][Pp][Ss]?://[^\s?#@]+';
     public const DOMAINS = ['customer', 'product', 'stock', 'sales_order', 'shipment'];
 
     public function __construct(
@@ -34,11 +37,15 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
 
     public static function manifest(): ConnectorManifest
     {
-        $field = static fn (string $key, string $type, bool $required = false): array => [
+        $field = static fn (string $key, string $type, bool $required = false, array $more = []): array => $more + [
             'key' => $key, 'type' => $type, 'label' => 'aDolibarr::global.field_' . $key, 'required' => $required,
         ];
+        $help = static fn (string $key): array => ['help' => 'aDolibarr::global.field_' . $key . '_help'];
 
         return new ConnectorManifest(
+            // aFina before 0.1.72 takes no account form.
+            ...(property_exists(ConnectorManifest::class, 'accountPattern')
+                ? ['accountPattern' => self::ACCOUNT_PATTERN, 'accountHelp' => 'aDolibarr::global.field_account_help'] : []),
             id: self::ID,
             labelKey: 'aDolibarr::global.connector_dolibarr',
             package: 'elcreator/adolibarr',
@@ -47,19 +54,39 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
             domains: [...self::DOMAINS, 'supplier', 'purchase_order', 'invoice_ref', 'intervention'],
             publicSettings: [
                 $field('label', 'string'),
-                $field('base_url', 'string', true),
-                $field('api_path', 'string'),
-                $field('verify_tls', 'bool'),
+                $field('base_url', 'string', true, ['pattern' => self::URL_PATTERN] + $help('base_url')),
+                $field('api_path', 'string', false, $help('api_path')),
+                $field('verify_tls', 'bool', false, ['default' => true]),
                 $field('allow_http', 'bool'),
                 $field('timeout', 'int'),
                 $field('connect_timeout', 'int'),
                 $field('read_retries', 'int'),
             ],
-            secretSettings: [$field('api_key', 'string', true)],
+            secretSettings: [$field('api_key', 'string', true, $help('api_key'))],
             operations: [],
             environments: ['live', 'test'],
             connectorClass: self::class,
         );
+    }
+
+    /**
+     * Asked by aFina (0.1.72) before the settings are stored.
+     *
+     * @param array<string, mixed> $fields
+     * @return array<string, string>
+     */
+    public static function validateSettings(array $fields, string $environment): array
+    {
+        try {
+            ConnectionSettings::fromArray($fields);
+        } catch (DolibarrException $e) {
+            // Only the address can be refused there; the numbers are clamped.
+            $http = stripos(trim((string) ($fields['base_url'] ?? '')), 'http://') === 0;
+
+            return ['base_url' => $e->getMessage() . ($http ? ' Plain http:// needs "Allow plain HTTP".' : '')];
+        }
+
+        return [];
     }
 
     public function capabilities(ConnectionInterface $connection): array
