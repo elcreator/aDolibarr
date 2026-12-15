@@ -99,7 +99,7 @@ final class OrderExporter
             }
 
             $this->checkCurrency($order);
-            $draft = $this->builder->build($order, $this->customers->resolve($this->customer($order)), $paymentMethod);
+            $draft = $this->builder->build($order, $this->customers->resolve($this->customer($order), self::country($order)), $paymentMethod);
             $created = $this->create($orderId, $draft);
             $binding = $this->references->attach(new ReferenceBinding($local, (string) $created['id'], [
                 'ref_ext' => $draft->refExt(),
@@ -390,6 +390,20 @@ final class OrderExporter
         $name = trim((string) ($c['name'] ?? trim(($c['first_name'] ?? '') . ' ' . ($c['last_name'] ?? ''))));
 
         return new CustomerSnapshot($order->source, $order->customerId, $order->guestIdentity, $name, (string) ($c['email'] ?? ''), (string) ($c['phone'] ?? ''));
+    }
+
+    /** The buyer's own country first: the parcel may go somewhere else. */
+    private static function country(OrderSnapshot $order): ?string
+    {
+        foreach ([$order->billingAddress?->country, $order->contact['country'] ?? null, $order->shipping['country'] ?? null] as $value) {
+            $code = is_string($value) ? strtoupper(trim($value)) : '';
+
+            if (preg_match('/\A[A-Z]{2}\z/', $code) === 1) {
+                return $code;
+            }
+        }
+
+        return null;
     }
 
     private function checkCurrency(OrderSnapshot $order): void

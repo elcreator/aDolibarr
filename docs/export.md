@@ -16,6 +16,12 @@ and lines with what it sends. This also applies to an order it adopted by `ref_e
 a lost answer. A difference stops the export with `ORDER_STATE_CONFLICT` and the draft is not
 validated. Adjust the order in Dolibarr and redeliver: the next attempt compares again and validates it.
 
+## Customer
+
+A shop customer becomes one Dolibarr thirdparty, created with the first exported order: name, email, phone and
+country. The country is the one of the billing address, else of the contact, else of the delivery, when the shop
+stored it as an ISO code. A thirdparty that already exists is never changed, so fill in there what is missing.
+
 ## Taxes
 
 aDolibarr does not compute taxes. It sends the rate and code the shop stored, or the rate you mapped:

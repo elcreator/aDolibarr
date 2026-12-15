@@ -73,6 +73,16 @@ it('creates the thirdparty of a registered customer and links it by user id', fu
     $http->assertSent(fn (Request $r) => $r->method() === 'POST' && $r['ref_ext'] === 'evo:default:user:77' && $r['client'] === 1 && $r->hasHeader('DOLAPIKEY'));
 });
 
+it('sends the country of a new thirdparty, and no country field when the order has none', function () {
+    $http = adolibarrCustomerHttp();
+    adolibarrCustomerSync($http)->resolve(adolibarrRegistered(), 'SK');
+    adolibarrCustomerSync($http)->resolve(adolibarrGuest());
+
+    $bodies = $http->recorded(fn (Request $r) => $r->method() === 'POST')->map(fn (array $pair) => $pair[0]->data())->values();
+    expect($bodies[0]['country_code'])->toBe('SK')
+        ->and($bodies[1])->not->toHaveKey('country_code');
+});
+
 it('creates the thirdparty of a guest and links it by the guest token', function () {
     $http = adolibarrCustomerHttp();
 
