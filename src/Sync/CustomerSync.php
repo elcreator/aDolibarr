@@ -46,10 +46,11 @@ final class CustomerSync
     }
 
     /**
+     * @param string|null $country ISO 3166-1 alpha-2; used only when the thirdparty is created
      * @return int the Dolibarr thirdparty id
      * @throws SyncFailure
      */
-    public function resolve(CustomerSnapshot $customer): int
+    public function resolve(CustomerSnapshot $customer, ?string $country = null): int
     {
         [$localType, $localId, $short] = $this->identity($customer);
         $local = $this->scope->reference('customer', $localType, $localId);
@@ -73,7 +74,7 @@ final class CustomerSync
             }
         }
 
-        $id = $this->create($customer, $refExt, ($localType === 'guest' ? 'g-' : 'u-') . $short);
+        $id = $this->create($customer, $country, $refExt, ($localType === 'guest' ? 'g-' : 'u-') . $short);
         $this->references->attach(new ReferenceBinding($local, (string) $id, ['ref_ext' => $refExt]));
 
         return $id;
@@ -131,13 +132,15 @@ final class CustomerSync
         return $id;
     }
 
-    private function create(CustomerSnapshot $customer, string $refExt, string $key): int
+    private function create(CustomerSnapshot $customer, ?string $country, string $refExt, string $key): int
     {
-        // Only what fulfilment needs; the address comes with the order's shipping contact.
+        // Only what fulfilment and VAT need; the address comes with the order's shipping contact.
         $body = array_filter([
             'name' => trim($customer->name) !== '' ? trim($customer->name) : 'Web customer',
             'email' => trim($customer->email),
             'phone' => trim($customer->phone),
+            // Dolibarr looks up its own country id by this code and leaves the country empty when it has none.
+            'country_code' => (string) $country,
             'client' => 1,
             'ref_ext' => $refExt,
         ], static fn ($v) => $v !== '');

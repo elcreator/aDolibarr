@@ -20,6 +20,7 @@ use Elcreator\aFina\Commerce\OrderTotals as KernelOrderTotals;
 use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Commerce\ProductMatch;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
 use Elcreator\aFina\Commerce\SkuQuery;
@@ -408,6 +409,23 @@ it('builds exactly the order body that was recorded against Dolibarr 20', functi
         ->and($draft->refExt())->toBe('evo:default:order:1001')
         ->and($draft->warehouseId)->toBe(1);
 });
+
+it('gives a new thirdparty the country of the buyer: billing, then contact, then delivery', function (array $change, ?string $expected) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr);
+    $stack->mappings->put(new MappingChange('tax_rate', '*', 20, ADOLIBARR_OCONN, 'live'));
+    $stack->shop->orders['1001'] = new OrderSnapshot(...($change + get_object_vars(adolibarrOrder())));
+
+    $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()));
+
+    $sent = $dolibarr->http->recorded(fn (Request $r) => str_ends_with($r->url(), '/thirdparties') && $r->method() === 'POST')->first()[0]->data();
+    expect($sent['country_code'] ?? null)->toBe($expected);
+})->with([
+    'delivery only' => [[], 'SK'],
+    'contact' => [['contact' => ['name' => 'Web Customer', 'email' => 'web.demo@example.test', 'country' => 'cz']], 'CZ'],
+    'billing' => [['billingAddress' => new PostalAddress(country: 'AT'), 'contact' => ['name' => 'Web Customer', 'country' => 'CZ']], 'AT'],
+    'a name is no code' => [['shipping' => ['method' => 'courier', 'title' => 'Courier', 'cost' => '4.80', 'country' => 'Slovakia']], null],
+]);
 
 it('exports the order on PaymentCaptured: create, validate and read back', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
