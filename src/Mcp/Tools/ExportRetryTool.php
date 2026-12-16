@@ -31,7 +31,7 @@ class ExportRetryTool extends ADolibarrTool implements WritesSite
         return [
             'order' => $schema->string()->description('Shop order id, such as 1001')->required(),
             'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail')->required(),
-            'connection' => $schema->string()->description('Dolibarr connection id from afina.connections; optional when there is only one'),
+            'connection' => $schema->string()->description('Dolibarr connection id from afina.connection.list; optional when there is only one'),
         ];
     }
 }

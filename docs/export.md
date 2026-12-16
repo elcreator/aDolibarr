@@ -105,8 +105,8 @@ reason and a park remedy that say so (aFina's deliveries list shows the remedy; 
 follows the ledger delivery as it is now): fix the ledger consumer and
 redeliver its delivery (consumer `afina/scommerce/ledger.v1`). The order update it makes wakes the
 aDolibarr delivery; it needs no redelivery of its own. To run a parked delivery by hand, use aFina's
-retry-now (`afina.delivery.retry_now`, `afina:deliveries retry-now`) or wake its subject
-(`afina.deliveries.wake`, `--subject=scommerce:order:<id>`).
+retry-now (`afina.delivery.retry`, `afina:deliveries retry-now`) or wake its subject
+(`afina.delivery.wake`, `--subject=scommerce:order:<id>`).
 An empty `paid_statuses` exports on every qualifying capture, as before.
 
 If the Dolibarr order of an export was cancelled in Dolibarr before the export validated it, the

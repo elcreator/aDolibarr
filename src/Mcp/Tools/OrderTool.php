@@ -27,7 +27,7 @@ class OrderTool extends ADolibarrTool
         return [
             'order' => $schema->string()->description('Shop order id, such as 1001')->required(),
             'remote' => $schema->boolean()->description('Also read the order from Dolibarr (default true)'),
-            'connection' => $schema->string()->description('Dolibarr connection id from afina.connections; optional when there is only one'),
+            'connection' => $schema->string()->description('Dolibarr connection id from afina.connection.list; optional when there is only one'),
         ];
     }
 }

@@ -25,7 +25,7 @@ class StatusTool extends ADolibarrTool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'connection' => $schema->string()->description('Dolibarr connection id from afina.connections; optional when there is only one'),
+            'connection' => $schema->string()->description('Dolibarr connection id from afina.connection.list; optional when there is only one'),
         ];
     }
 }

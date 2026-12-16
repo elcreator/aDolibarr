@@ -70,7 +70,7 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
    - `conflict`: the Dolibarr order differs from the shop order (`export.conflict`:
      `lines`, `thirdparty`, `ref_ext`). The owner adjusts it in Dolibarr, then step 5.
    - `not_seen`: no payment of the order reached aDolibarr: it is unpaid, or
-     `afina.deliveries` `{"order": "1001"}` shows why.
+     `afina.delivery.list` `{"order": "1001"}` shows why.
 2. **A missing mapping** (`UNMAPPED_*`, `mapping` set): `adolibarr.unmapped` lists
    every key the export waits for, with sample orders and the `lookup` type.
 3. **Find the Dolibarr value: `adolibarr.lookup`** with that type and part of the
@@ -79,7 +79,7 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
 4. **Save it: `adolibarr.mapping.save`** with `domain`, `key`, `value` (the Dolibarr
    `id`) and `reason`. Dead deliveries that failed on this key are sent again by
    themselves (`requeued`). Replacing a mapping needs `expected_revision` from
-   `afina.mappings`.
+   `afina.mapping.list`.
 5. **Other causes, once fixed: `adolibarr.export.retry`** `{"order": "1001",
    "reason": "..."}` sends the order's dead delivery again. It never creates a second
    Dolibarr order. A delivery that is still retrying runs on its own schedule.
@@ -137,7 +137,7 @@ connections; the answer then lists them.
 | `adolibarr.status` `consumer.pause.paused` true | Dolibarr was down at the last attempt | Bring Dolibarr back; the next probe resumes the export (or Resume in the aFina Consumers tab) |
 | One order `failed` with `TIMEOUT` or `OPERATION_UNKNOWN`, others export | Dolibarr is up but did not finish this order in time | The owner checks the order and the Dolibarr server load, then step 5; an order Dolibarr did store is adopted, not created twice |
 | `adolibarr.dolibarr_error` | Dolibarr refused the lookup (`dolibarr_code`) | Follow `remedy` |
-| `afina.conflict` on `mapping.save` | The mapping exists | Re-read `afina.mappings`, pass `expected_revision` |
+| `afina.conflict` on `mapping.save` | The mapping exists | Re-read `afina.mapping.list`, pass `expected_revision` |
 | `afina.mapping_invalid` on `mapping.save` | No such Dolibarr id, or a ref or code typed instead (`suggested_value`) | Confirm the suggested id with the owner, save it |
 | `afina.mapping_unchecked` on `mapping.save` | The check failed; nothing saved. `reason` `unavailable`: Dolibarr down; `permission_denied`: key or API user rights | Retry once Dolibarr is back, or the owner fixes the API user's rights |
 | `adolibarr.status` `export.cancel_on_refund.enabled` false | `off_reason` says why (setting off, or the minimisation policy lacks status fields) | The owner changes the setting or adds `/status`, `/payment_status`, `/local_id`, `/source` to the policy |

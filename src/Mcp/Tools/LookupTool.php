@@ -28,7 +28,7 @@ class LookupTool extends ADolibarrTool
             'type' => $schema->string()->enum(Operations::LOOKUP_TYPES)->description('What to search: product, thirdparty, bank_account, payment_type, shipping_method or warehouse')->required(),
             'query' => $schema->string()->description('Part of the ref, code or label, such as the SKU; empty lists the first entries'),
             'limit' => $schema->integer()->min(1)->max(10)->description('At most this many, 1 to 10 (default 10)'),
-            'connection' => $schema->string()->description('Dolibarr connection id from afina.connections; optional when there is only one'),
+            'connection' => $schema->string()->description('Dolibarr connection id from afina.connection.list; optional when there is only one'),
         ];
     }
 }

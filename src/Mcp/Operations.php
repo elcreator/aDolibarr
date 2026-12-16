@@ -537,7 +537,7 @@ final class Operations
     /**
      * This consumer's deliveries of an order, newest first: the captures of its payments (export)
      * and, with $cancels, its OrderUpdated events (cancellation). Captures are found through the
-     * order's payments, as afina.deliveries does, and kept when their allocations name the order.
+     * order's payments, as afina.delivery.list does, and kept when their allocations name the order.
      *
      * @return list<DeliveryRecord>
      */
