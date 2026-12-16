@@ -2,7 +2,7 @@
 name: adolibarr
 description: Finds out why a paid Evolution CMS shop order is missing in Dolibarr and fixes the mapping that blocks it, through aDolibarr eMCP tools. Use when the owner says an order is not in Dolibarr, Dolibarr shows an error, or asks which products, payment methods or taxes still need a Dolibarr counterpart. Do NOT use for editing orders, products or Dolibarr data.
 version: "1.0.0"
-license: GPL-3.0-or-later
+license: MIT
 compatibility: Evolution CMS 3.5.2+ with evolution-cms/emcp, elcreator/afina and elcreator/adolibarr installed; an MCP client connected to the site's eMCP server
 metadata:
   tags:
