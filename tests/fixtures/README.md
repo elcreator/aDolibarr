@@ -42,3 +42,5 @@ Sales order export (`order-export-*`, `orders-by-ref-ext-*`):
 - `POST /orders/{id}/validate` returns the validated order (final `ref`, `statut` 1); validating again answers 304 with an empty body (`order-export-validate-again`).
 - `setup/conf/MAIN_MONNAIE` returns the main currency as a JSON string.
 - The create body in `order-export-create` is the one OrderLineBuilder builds for the test order 1001; `tests/Unit/OrderExportTest.php` checks that they stay equal.
+- Line defaults: what the create body leaves out is returned as `remise_percent` `"0"`, `info_bits` `"0"`, `localtax1_tx`/`localtax2_tx` `"0.0000"` and `vat_src_code` `""`; `total_ht` is the net after the discount (`order-lines`: 7.00 at 10 % gives 6.30).
+- Not recorded: a line with a non-empty `vat_src_code`. `Commande::create()` of Dolibarr 16.0.5, 20.0.4 and 22.0.0 stores the sent code (varchar(10)) and returns it; the tests set it on the recorded read-back. The same code takes `product_type` from a linked product. Record a create with a VAT code on the next run.

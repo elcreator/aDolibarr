@@ -16,6 +16,35 @@ and lines with what it sends. This also applies to an order it adopted by `ref_e
 a lost answer. A difference stops the export with `ORDER_STATE_CONFLICT` and the draft is not
 validated. Adjust the order in Dolibarr and redeliver: the next attempt compares again and validates it.
 
+### How lines are compared
+
+The lines are compared as a set: their order does not matter, their number does, and the fields of a
+line belong together. Numbers are equal in any notation (`7`, `7.00000000`). The error names the
+first lines and fields that differ, for example
+`evo:line:0:MUG-1 vat_code REVERSE instead of EXPORT`.
+
+| Field | Dolibarr field | Compared with |
+| --- | --- | --- |
+| `product` | `fk_product`, for a free-text line `label` or `desc` | as sent |
+| `qty`, `unit_price`, `vat_rate` | `qty`, `subprice`, `tva_tx` | as sent |
+| `vat_code` | `vat_src_code` | the code sent; none if none was sent |
+| `discount` | `remise_percent` | `0`, aDolibarr sends none |
+| `vat_npr`, `local_tax1`, `local_tax2` | `info_bits` (bit 1), `localtax1_tx`, `localtax2_tx` | `0`, aDolibarr sends none |
+| `line_type` | `product_type` | as sent, free-text lines only: Dolibarr takes it from a linked product |
+| `tax_base` | `total_ht` | quantity × price less discount. Half a cent is rounding; up to 0.50 is `unverified`, since Dolibarr's rounding settings (`MAIN_MAX_DECIMALS_TOT`, `MAIN_ROUNDING_RULE_TOT`) may explain it; more is a difference |
+
+A field that Dolibarr's answer does not contain is `unverified`, not a difference. The export
+goes on and lists it in its receipt, unless it is the product, quantity, price or VAT rate, or a VAT code that
+was sent: then the order is not validated and the delivery is tried again (`INVALID_RESPONSE`).
+
+What was sent is stored with the order's reference. Orders exported by aDolibarr up to 0.1.10 have
+only a hash of product, quantity, price and VAT rate. They are still compared by it, and all other
+fields are reported as `unverified`; what Dolibarr holds now is never taken as what was sent.
+
+`adolibarr.order` ([MCP tools](mcp.md)) runs the same comparison on completed exports and only reports
+it. In code: `LineBaseline::fromMetadata($reference->metadata)?->compare($order['lines'])` returns a
+`LineComparison` with `conflicts`, `unverified` and `matches()`.
+
 ## Customer
 
 A shop customer becomes one Dolibarr thirdparty, created with the first exported order: name, email, phone and

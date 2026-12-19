@@ -9,6 +9,7 @@ use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
 use Elcreator\aDolibarr\KernelSupport;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
+use Elcreator\aDolibarr\Orders\LineBaseline;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
@@ -224,6 +225,7 @@ final class Operations
         $pause = $this->pause($consumer);
         $export = null;
         $remote = null;
+        $lineCheck = null;
 
         if ($binding !== null) {
             $meta = (array) $binding->metadata;
@@ -237,7 +239,9 @@ final class Operations
             ];
 
             if (!array_key_exists('remote', $a) || filter_var($a['remote'], FILTER_VALIDATE_BOOLEAN)) {
-                $remote = $this->remoteOrder($connection, (int) $binding->externalId);
+                [$remote, $lines] = $this->remoteOrder($connection, (int) $binding->externalId);
+                // Also for a completed export, which a replay never reads again.
+                $lineCheck = $lines === null ? null : LineBaseline::fromMetadata($meta)?->compare($lines)->toArray();
             }
         }
 
@@ -249,6 +253,7 @@ final class Operations
             'pause' => $pause['paused'] ? $pause : null,
             'export' => $export,
             'dolibarr' => $remote,
+            'line_check' => $lineCheck,
             'deliveries' => $deliveries,
         ];
     }
@@ -507,22 +512,28 @@ final class Operations
         return $item;
     }
 
-    /** Status, ref and totals of the Dolibarr order; nothing about the customer. */
+    /**
+     * Status, ref and totals of the Dolibarr order, nothing about the customer; and its lines for
+     * the comparison, null when it was not read.
+     *
+     * @return array{array<string, mixed>, ?array<mixed>}
+     */
     private function remoteOrder(Connection $connection, int $id): array
     {
         try {
             $order = $this->client($connection)->get("orders/{$id}")->data;
         } catch (DolibarrException $e) {
-            return ['error_code' => $e->errorCode, 'remedy' => self::remedy($e->errorCode)];
+            return [['error_code' => $e->errorCode, 'remedy' => self::remedy($e->errorCode)], null];
         }
 
         if (!is_array($order)) {
-            return ['error_code' => 'INVALID_RESPONSE', 'remedy' => self::remedy('INVALID_RESPONSE')];
+            return [['error_code' => 'INVALID_RESPONSE', 'remedy' => self::remedy('INVALID_RESPONSE')], null];
         }
 
         $status = (int) ($order['statut'] ?? $order['status'] ?? 0);
+        $lines = is_array($order['lines'] ?? null) ? $order['lines'] : null;
 
-        return [
+        return [[
             'id' => $id,
             'ref' => self::scalar($order['ref'] ?? null),
             'status' => $status,
@@ -530,8 +541,8 @@ final class Operations
             'total_ht' => self::scalar($order['total_ht'] ?? null),
             'total_tva' => self::scalar($order['total_tva'] ?? null),
             'total_ttc' => self::scalar($order['total_ttc'] ?? null),
-            'lines' => is_array($order['lines'] ?? null) ? count($order['lines']) : null,
-        ];
+            'lines' => $lines === null ? null : count($lines),
+        ], $lines];
     }
 
     /**
