@@ -164,7 +164,10 @@ it('takes a linked line returned without its product id as unconfirmed, a null i
 
     expect(adolibarrCompare(adolibarrSentLines(), [$without($read[0]), $read[1], $read[2]]))
         ->hasConflicts()->toBeFalse()->unconfirmed->toBe(['product'])
+        ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['fk_product' => '']])))
+        ->hasConflicts()->toBeFalse()->unconfirmed->toBe(['product'])
         ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['fk_product' => null]]))->conflictFields())->toBe(['product'])
+        ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['fk_product' => '0']]))->conflictFields())->toBe(['product'])
         // Without its id and ref_ext a line fits any product: it must not take the place of another one.
         ->and(adolibarrCompare(
             adolibarrPatchLines([adolibarrSentLines()[0], adolibarrSentLines()[0]], [1 => ['fk_product' => 99, 'ref_ext' => 'evo:line:1']]),
@@ -322,6 +325,12 @@ it('takes an old hash as unconfirmed while a field it covers is missing', functi
     'label, with the same desc' => [[], [1 => ['label']], []],
     'label of a linked line' => [[], [0 => ['label', 'desc']], []],
 ]);
+
+it('takes an old hash as unconfirmed when the product id is an empty string', function () {
+    $result = LineBaseline::fromMetadata(['lines_hash' => DolibarrOrderDraft::hashLines(adolibarrSentLines())])->compare(adolibarrReadLines([0 => ['fk_product' => '']]));
+
+    expect($result->conflicts)->toBe([])->and($result->unconfirmed)->toBe(['product']);
+});
 
 it('never changes the version 1 hash of the recorded order', function () {
     expect(DolibarrOrderDraft::hashLines(adolibarrSentLines()))->toBe('894872cbee1004c8653f0b028b8b1b139f96c614f5cac01a09d8a14a5fa0150d');

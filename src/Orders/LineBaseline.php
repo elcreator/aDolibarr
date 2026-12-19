@@ -359,14 +359,14 @@ final readonly class LineBaseline
     /**
      * The row() of a returned line, and which product fields the answer has. Dolibarr returns
      * `fk_product: null` for a free-text line and `label: null` for one without a label; without
-     * the keys neither is known.
+     * the keys, or with an empty product id, neither is known.
      *
      * @param array<string, mixed> $line
      * @return array<string, string|bool|null>
      */
     private static function found(array $line): array
     {
-        return self::row($line) + ['has_id' => array_key_exists('fk_product', $line), 'has_label' => array_key_exists('label', $line)];
+        return self::row($line) + ['has_id' => array_key_exists('fk_product', $line) && $line['fk_product'] !== '', 'has_label' => array_key_exists('label', $line)];
     }
 
     /**
