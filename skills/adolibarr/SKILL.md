@@ -68,7 +68,11 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
    - `retrying` or `failed`: read `deliveries[0]`: `error_code`, `mapping` and the
      translated `remedy`. Quote the remedy to the owner.
    - `conflict`: the Dolibarr order differs from the shop order (`export.conflict`:
-     `lines`, `thirdparty`, `ref_ext`). The owner adjusts it in Dolibarr, then step 5.
+     `lines`, `thirdparty`, `ref_ext`). For `lines`, `line_check.conflicts` names each
+     line and field with the sent and the current value. The owner adjusts it in
+     Dolibarr, then step 5.
+   - `exported` with `line_check.conflicts`: the order was changed in Dolibarr after
+     the export. Tell the owner which lines and fields; a retry changes nothing.
    - `not_seen`: no payment of the order reached aDolibarr: it is unpaid, or
      `afina.delivery.list` `{"order": "1001"}` shows why.
 2. **A missing mapping** (`UNMAPPED_*`, `mapping` set): `adolibarr.unmapped` lists

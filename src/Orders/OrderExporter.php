@@ -34,7 +34,8 @@ use Elcreator\aFina\References\ReferenceQuery;
  * of a second order.
  *
  * The export state lives in the kernel reference of the order (`sales_order`
- * entity): `created`, `validated`, `conflict` or `cancelled`, with the Dolibarr ref and lines hash.
+ * entity): `created`, `validated`, `conflict` or `cancelled`, with the Dolibarr ref and the lines
+ * as sent (LineBaseline).
  */
 final class OrderExporter
 {
@@ -106,6 +107,7 @@ final class OrderExporter
                 'socid' => $draft->socid(),
                 'state' => 'created',
                 'lines_hash' => $draft->linesHash(),
+                'lines' => $draft->lineBaseline()->toMetadata(),
                 'warehouse_id' => $draft->warehouseId,
                 'adopted' => (bool) $created['adopted'],
             ]));
@@ -115,7 +117,7 @@ final class OrderExporter
         $meta = (array) $binding->metadata;
         $stopped = isset($meta['skipped']) || ($meta['state'] ?? '') !== 'created';
         // A flagged conflict is read back again: once the operator adjusted the order, it clears; so does a skip.
-        unset($meta['conflict'], $meta['skipped']);
+        unset($meta['conflict'], $meta['skipped'], $meta['unverified']);
 
         // Verified before validation, whether created, adopted or recovered: a different order is never validated.
         $remote = $this->readBack($local, $id, $meta);
@@ -144,8 +146,10 @@ final class OrderExporter
 
         $state = $this->settings->autoValidate ? 'validated' : 'created';
         $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => $state, 'ref' => (string) ($remote['ref'] ?? ''), 'verified' => true] + $meta));
+        $unverified = $binding->metadata['unverified'] ?? [];
 
-        return $this->receipt($orderId, $binding, (bool) ($meta['adopted'] ?? false) ? 'adopted' : 'exported');
+        return $this->receipt($orderId, $binding, (bool) ($meta['adopted'] ?? false) ? 'adopted' : 'exported')
+            + ($unverified === [] ? [] : ['unverified' => $unverified]);
     }
 
     /**
@@ -514,23 +518,26 @@ final class OrderExporter
 
     /**
      * Compares what Dolibarr holds with what was sent. A difference is never repaired
-     * automatically: the order is flagged and an operator adjusts it.
+     * automatically: the order is flagged and an operator adjusts it. Line fields that could not
+     * be compared are left in $meta as `unverified`.
      *
      * @param array<string, mixed> $meta
      * @return array<string, mixed>
      */
-    private function readBack(ReferenceQuery $local, int $id, array $meta): array
+    private function readBack(ReferenceQuery $local, int $id, array &$meta): array
     {
         $remote = $this->client->get("orders/{$id}")->data;
 
-        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['lines']) || !is_array($remote['lines'])) {
+        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['socid'], $remote['lines']) || !is_array($remote['lines'])) {
             throw new SyncFailure('INVALID_RESPONSE', "The read-back of Dolibarr order {$id} has an unexpected shape.", true);
         }
 
+        unset($meta['unverified']);
+        $lines = LineBaseline::fromMetadata($meta)?->compare($remote['lines']);
         $mismatch = match (true) {
             (string) $remote['ref_ext'] !== (string) ($meta['ref_ext'] ?? '') => 'ref_ext',
-            (int) ($remote['socid'] ?? 0) !== (int) ($meta['socid'] ?? 0) => 'thirdparty',
-            DolibarrOrderDraft::hashLines($remote['lines']) !== ($meta['lines_hash'] ?? '') => 'lines',
+            (int) $remote['socid'] !== (int) ($meta['socid'] ?? 0) => 'thirdparty',
+            $lines === null || $lines->hasConflicts() => 'lines',
             default => null,
         };
 
@@ -538,7 +545,18 @@ final class OrderExporter
             // Kept linked, so no replay creates a second order.
             $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'conflict', 'conflict' => $mismatch] + $meta));
 
-            throw new SyncFailure('ORDER_STATE_CONFLICT', "Dolibarr order {$id} differs from the EVO order ({$mismatch}); adjust it in Dolibarr.");
+            $detail = $mismatch === 'lines' ? ($lines === null ? 'no record of the lines that were sent is left' : $lines->describe()) : '';
+
+            throw new SyncFailure('ORDER_STATE_CONFLICT', "Dolibarr order {$id} differs from the EVO order ({$mismatch})"
+                . ($detail === '' ? '' : ": {$detail}") . '; adjust it in Dolibarr.');
+        }
+
+        if ($lines->unconfirmed !== []) {
+            throw new SyncFailure('INVALID_RESPONSE', "The read-back of Dolibarr order {$id} does not show " . implode(', ', $lines->unconfirmed) . ' of its lines.', true);
+        }
+
+        if ($lines->unverified !== []) {
+            $meta['unverified'] = $lines->unverified;
         }
 
         return $remote;

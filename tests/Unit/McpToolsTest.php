@@ -10,6 +10,8 @@ use Elcreator\aDolibarr\Mcp\Operations;
 use Elcreator\aDolibarr\Mcp\ToolProvider;
 use Elcreator\aDolibarr\Mcp\Tools;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
+use Elcreator\aDolibarr\Orders\DolibarrOrderDraft;
+use Elcreator\aDolibarr\Orders\LineBaseline;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Mappings\MappingChange;
@@ -249,6 +251,31 @@ it('tells where an order stands: exported, awaiting full payment, retrying on a 
         ->and(json_encode($failed))->not->toContain(ADOLIBARR_MCP_MARKER)
         ->and($unseen)->toMatchArray(['state' => 'not_seen', 'deliveries' => []])
         ->and(adolibarrMcpError('order', $this->args + ['order' => "1001' or 1"])->error)->toBe('invalid');
+});
+
+it('compares the lines of a completed export with what was sent, without changing its state', function () {
+    $scope = SyncScope::forConnection($this->connection, []);
+    $references = $this->app->make(ExternalReferenceRepository::class);
+    $sent = adolibarrFixture('order-export-create')['request']['body']['lines'];
+    $meta = ['ref_ext' => 'evo:default:order:1001', 'socid' => 4, 'state' => 'validated', 'ref' => 'SO2612-0002', 'verified' => true];
+    $bind = fn (array $lines) => $references->attach(new ReferenceBinding($scope->reference('sales_order', 'order', '1001'), '2', $lines + $meta));
+    $check = fn (array $args = []) => ADolibarrTool::operations()->order($this->args + ['order' => '1001'] + $args);
+
+    $bind(['lines' => LineBaseline::ofDraft($sent)->toMetadata()]);
+    expect($check()['line_check'])->toBe(['version' => 2, 'matches' => true, 'conflicts' => [], 'unverified' => [], 'unconfirmed' => []])
+        ->and($check(['remote' => false])['line_check'])->toBeNull();
+
+    $sent[0]['vat_src_code'] = 'EXPORT';
+    $bind(['lines' => LineBaseline::ofDraft($sent)->toMetadata()]);
+    $changed = $check();
+    expect($changed['line_check'])->toMatchArray(['matches' => false, 'conflicts' => [['line' => 'evo:line:0:DEMO-SKU-1', 'field' => 'vat_code', 'expected' => 'EXPORT', 'actual' => '']]])
+        ->and($changed['export']['state'])->toBe('validated');
+
+    $bind(['lines_hash' => DolibarrOrderDraft::hashLines($sent)]);
+    expect($check()['line_check'])->toBe(['version' => 1, 'matches' => true, 'conflicts' => [], 'unverified' => LineBaseline::UNVERIFIED_V1, 'unconfirmed' => []]);
+
+    $bind([]);
+    expect($check()['line_check'])->toBeNull();
 });
 
 it('shows an export parked until the shop records the payment, with the aFina park, and the remedy for a dead shop ledger delivery', function () {

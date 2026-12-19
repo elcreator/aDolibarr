@@ -38,7 +38,14 @@ final readonly class DolibarrOrderDraft
         return self::hashLines($this->lines);
     }
 
+    /** What the order is compared with later; stored with its reference. */
+    public function lineBaseline(): LineBaseline
+    {
+        return LineBaseline::ofDraft($this->lines);
+    }
+
     /**
+     * Version 1 of the line comparison (LineBaseline), kept as it is for the hashes already stored:
      * sha256 over [fk_product|label, qty, subprice, tva_tx] of each line. Works on both
      * the draft and Dolibarr's read-back (numeric strings). Sorted, because Dolibarr does
      * not keep the sent `rang` order on create.

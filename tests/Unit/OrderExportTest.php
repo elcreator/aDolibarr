@@ -641,6 +641,142 @@ it('flags a read-back that differs from the EVO order and never creates another 
         ->and($dolibarr->validations)->toBe(1);
 });
 
+it('never validates a draft whose VAT code or discount differs at the same rate and price, and does once it is repaired', function (bool $recovered, array $change, string $detail) {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->exists = !$recovered;
+    $stack = adolibarrOrderStack($dolibarr, [], $recovered ? new AdolibarrKillingRunner(new DatabaseOperationRunner(60)) : null);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    if ($recovered) {
+        expect(fn () => $stack->subscriber->handle($event))->toThrow(AdolibarrKilled::class);
+        Carbon::setTestNow(Carbon::now()->addSeconds(61));
+    }
+
+    // The recorded read-back lists the shipping line first, so lines[0] is not the first item.
+    $dolibarr->tamper = function (array $order) use ($change): array {
+        $order['lines'][0] = $change + $order['lines'][0];
+
+        return $order;
+    };
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
+    expect($e)->toBeInstanceOf(PermanentIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('ORDER_STATE_CONFLICT:')->toContain("(lines): evo:line:shipping {$detail}; adjust it")
+        ->and($dolibarr->validations)->toBe(0)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'conflict', 'conflict' => 'lines']);
+
+    $dolibarr->tamper = null;
+    $receipt = $stack->subscriber->handle($event)->receipt['exports'][0];
+
+    expect($receipt)->toMatchArray(['state' => 'validated'])->not->toHaveKey('unverified')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->not->toHaveKey('conflict')
+        ->and($dolibarr->creates)->toBe($recovered ? 1 : 0)
+        ->and($dolibarr->validations)->toBe(1);
+})->with(['adopted' => [false], 'recovered' => [true]])->with([
+    'VAT code' => [['vat_src_code' => 'REVERSE'], 'vat_code REVERSE instead of none'],
+    'discount' => [['remise_percent' => '10', 'total_ht' => '3.60000000'], 'discount 10 instead of 0'],
+]);
+
+it('exports on a Dolibarr that adds the local taxes of the seller by itself, and says they are unverified', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->tamper = function (array $order): array {
+        $order['lines'][0]['localtax1_tx'] = '5.2000';
+
+        return $order;
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+
+    expect($stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()))->receipt['exports'][0])
+        ->toMatchArray(['state' => 'validated', 'unverified' => ['local_tax1']]);
+});
+
+it('flags a VAT code that changed while the order was being validated', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->tamper = function (array $order) use ($dolibarr): array {
+        $order['lines'][0]['vat_src_code'] = $dolibarr->validated ? 'REVERSE' : '';
+
+        return $order;
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+
+    expect(adolibarrCaught(fn () => $stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id())))->getMessage())->toContain('vat_code REVERSE')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['state' => 'conflict'])->not->toHaveKey('verified');
+});
+
+it('finishes a draft bound before the line baseline on its old hash, and says what stayed unverified', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->onValidate = fn () => throw new AdolibarrKilled('worker killed before the validation');
+    $stack = adolibarrOrderStack($dolibarr);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+    adolibarrCaught(fn () => $stack->subscriber->handle($event));
+    $meta = json_decode(adolibarrOrderBinding()->metadata, true);
+    expect($meta)->toHaveKeys(['lines', 'lines_hash']);
+    unset($meta['lines']);
+    DB::table('afina_external_refs')->where('id', adolibarrOrderBinding()->id)->update(['metadata' => json_encode($meta)]);
+    DB::table('afina_operations')->where('idempotency_key', 'like', '%/order/validate/1001')->delete();
+    $dolibarr->onValidate = null;
+
+    $dolibarr->tamper = function (array $order): array {
+        $order['lines'][0]['qty'] = '3';
+
+        return $order;
+    };
+    expect(adolibarrCaught(fn () => $stack->subscriber->handle($event))->getMessage())->toContain('(lines); adjust it')
+        ->and($dolibarr->validations)->toBe(0);
+
+    $dolibarr->tamper = null;
+    $unverified = ['vat_code', 'local_tax1', 'local_tax2', 'line_type', 'tax_base'];
+
+    expect($stack->subscriber->handle($event)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'unverified' => $unverified])
+        // No baseline is made up from what Dolibarr holds.
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true))->toMatchArray(['unverified' => $unverified])->not->toHaveKey('lines')
+        ->and($dolibarr->validations)->toBe(1);
+});
+
+it('does not validate on a read-back without the quantity of a line, and tries again', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->tamper = function (array $order): array {
+        unset($order['lines'][0]['qty']);
+
+        return $order;
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
+    expect($e)->toBeInstanceOf(RetryableIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('INVALID_RESPONSE:')->toContain('does not show qty')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('created')
+        ->and($dolibarr->validations)->toBe(0);
+
+    $dolibarr->tamper = null;
+    expect($stack->subscriber->handle($event)->kind)->toBe('succeeded');
+});
+
+it('does not flag a free-text line whose text the read-back leaves out, and tries again', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->sku2Linked = false;
+    $free = static function (array $order, array $text): array {
+        $i = array_search('evo:line:1:DEMO-SKU-2', array_column($order['lines'], 'ref_ext'), true);
+        $order['lines'][$i] = ['fk_product' => null] + $text + array_diff_key($order['lines'][$i], ['label' => 1, 'desc' => 1]);
+
+        return $order;
+    };
+    $dolibarr->tamper = static fn (array $order) => $free($order, []);
+    $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['unmapped_line' => 'free_text']]);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
+    expect($e)->toBeInstanceOf(RetryableIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('INVALID_RESPONSE:')->toContain('does not show product')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('created')
+        ->and($dolibarr->validations)->toBe(0);
+
+    $dolibarr->tamper = static fn (array $order) => $free($order, ['label' => null, 'desc' => 'DEMO-SKU-2 Demo poster']);
+    expect($stack->subscriber->handle($event)->kind)->toBe('succeeded')
+        ->and($dolibarr->creates)->toBe(1);
+});
+
 it('waits for the operator on a refused lookup or create and runs again after the fix, with one POST', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $stack = adolibarrOrderStack($dolibarr);
@@ -779,6 +915,7 @@ it('maps export failures to retryable and permanent delivery errors', function (
     'the create meets a 503' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('', 503), ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
     'rate limited with Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429, ['Retry-After' => '30']), ServiceUnavailableException::class, 'RATE_LIMITED'],
     'rate limited without Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429), RetryableIntegrationException::class, 'RATE_LIMITED'],
+    'read-back without the thirdparty' => [fn ($s, $d) => $d->tamper = fn (array $o) => array_diff_key($o, ['socid' => 1]), RetryableIntegrationException::class, 'INVALID_RESPONSE'],
     'unparseable read-back' => [fn ($s, $d) => $d->tamper = fn (array $o) => array_diff_key($o, ['lines' => 1]), RetryableIntegrationException::class, 'INVALID_RESPONSE'],
 ]);
 
