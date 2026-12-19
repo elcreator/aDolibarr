@@ -158,6 +158,20 @@ it('pairs ambiguous lines without a conflict whenever the whole set allows it', 
         ->and(adolibarrConflicts(adolibarrCompare($many, [$read(1)] + $lines)))->toBe([['evo:line:2', 'qty', '2', '1']]);
 });
 
+it('takes a linked line returned without its product id as unconfirmed, a null id as a free-text line', function () {
+    $without = static fn (array $line) => array_diff_key($line, ['fk_product' => 1]);
+    $read = adolibarrReadLines();
+
+    expect(adolibarrCompare(adolibarrSentLines(), [$without($read[0]), $read[1], $read[2]]))
+        ->hasConflicts()->toBeFalse()->unconfirmed->toBe(['product'])
+        ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['fk_product' => null]]))->conflictFields())->toBe(['product'])
+        // Without its id and ref_ext a line fits any product: it must not take the place of another one.
+        ->and(adolibarrCompare(
+            adolibarrPatchLines([adolibarrSentLines()[0], adolibarrSentLines()[0]], [1 => ['fk_product' => 99, 'ref_ext' => 'evo:line:1']]),
+            [array_diff_key($without($read[0]), ['ref_ext' => 1, 'vat_src_code' => 1]), array_diff_key($read[0], ['ref_ext' => 1, 'vat_src_code' => 1])],
+        ))->hasConflicts()->toBeFalse()->unconfirmed->toBe(['product']);
+});
+
 it('finds a non-perceived VAT flag nobody sent', function () {
     expect(adolibarrConflicts(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '1']]))))->toBe([[ADOLIBARR_LINE_0, 'vat_npr', '0', '1']])
         ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '2']]))->matches())->toBeTrue();

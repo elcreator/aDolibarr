@@ -100,7 +100,8 @@ final readonly class LineBaseline
             return $this->compareHash($remote);
         }
 
-        $found = array_map(self::row(...), $remote);
+        // Dolibarr returns `fk_product: null` for a free-text line; without the key nothing is known of the product.
+        $found = array_map(static fn (array $line) => self::row($line) + ['has_id' => array_key_exists('fk_product', $line)], $remote);
         $conflicts = $unverified = $unconfirmed = [];
 
         foreach ($this->pair($found) as $i => $j) {
@@ -274,7 +275,7 @@ final readonly class LineBaseline
 
     /**
      * @param array<string, ?string> $sent
-     * @param array<string, ?string> $found
+     * @param array<string, string|bool|null> $found a row() with `has_id`
      * @return array{list<string>, list<string>} fields that differ, fields without evidence
      */
     private static function differences(array $sent, array $found): array
@@ -290,7 +291,8 @@ final readonly class LineBaseline
                 if ($found[$field] !== '0') {
                     $unknown[] = $field;
                 }
-            } elseif ($found[$field] === null || $sent[$field] === null) {
+            } elseif ($found[$field] === null || $sent[$field] === null
+                || ($field === 'product' && !$found['has_id'] && str_starts_with($sent[$field], 'id:'))) {
                 $unknown[] = $field;
             } elseif ($found[$field] !== $sent[$field]) {
                 $different[] = $field;
