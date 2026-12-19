@@ -22,6 +22,8 @@ The lines are compared as a set: their order does not matter, their number does,
 line belong together. Numbers are equal in any notation (`7`, `7.00000000`). The error names the
 first lines and fields that differ, for example
 `evo:line:0:MUG-1 vat_code REVERSE instead of EXPORT`.
+When fields are missing from the answer and several pairings are possible, the one with the most lines free of
+differences is taken.
 
 | Field | Dolibarr field | Compared with |
 | --- | --- | --- |

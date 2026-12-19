@@ -169,8 +169,9 @@ final readonly class LineBaseline
     /**
      * Which returned line answers each sent one. Whole lines are matched first, whatever their
      * position or `ref_ext`: Dolibarr reorders lines, and an operator who deletes and adds a line
-     * again loses its `ref_ext`. Only what is left is paired by `ref_ext`, then by product, so
-     * that the fields that differ can be named.
+     * again loses its `ref_ext`. As many lines as possible are paired without a conflict. Only
+     * what is left is paired by `ref_ext`, then by product, so that the fields that differ can be
+     * named.
      *
      * @param list<array<string, ?string>> $found
      * @return array<int, ?int>
@@ -183,14 +184,36 @@ final readonly class LineBaseline
         $equal = static fn (array $a, array $b) => self::differences($a, $b) === [[], []];
         $noConflict = static fn (array $a, array $b) => self::differences($a, $b)[0] === [];
 
-        foreach ([
+        $pairs = $this->pairBy([
             static fn (array $a, array $b) => $sameRef($a, $b) && $equal($a, $b),
             $equal,
             static fn (array $a, array $b) => $sameRef($a, $b) && $noConflict($a, $b),
             $noConflict,
-            $sameRef,
-            $sameProduct,
-        ] as $fits) {
+        ], $pairs, $found);
+
+        if (in_array(null, $pairs, true)) {
+            $pairs = self::augment($pairs, array_map(
+                static fn (array $sent) => array_keys(array_filter($found, static fn (array $row) => $noConflict($sent, $row))),
+                $this->rows,
+            ));
+        }
+
+        return $this->pairBy([$sameRef, $sameProduct], $pairs, $found);
+    }
+
+    /**
+     * Gives each unpaired line the first free one that fits, rule by rule.
+     *
+     * @param list<\Closure(array<string, ?string>, array<string, ?string>): bool> $rules
+     * @param array<int, ?int> $pairs
+     * @param list<array<string, ?string>> $found
+     * @return array<int, ?int>
+     */
+    private function pairBy(array $rules, array $pairs, array $found): array
+    {
+        $found = array_diff_key($found, array_flip(array_filter($pairs, is_int(...))));
+
+        foreach ($rules as $fits) {
             foreach ($pairs as $i => $taken) {
                 foreach ($taken === null ? $found : [] as $j => $row) {
                     if ($fits($this->rows[$i], $row)) {
@@ -198,6 +221,50 @@ final readonly class LineBaseline
                         unset($found[$j]);
                         break;
                     }
+                }
+            }
+        }
+
+        return $pairs;
+    }
+
+    /**
+     * Extends the pairs to as many as $fits allows (bipartite matching by augmenting paths): an
+     * unpaired line may take a returned one whose line can move to another.
+     *
+     * @param array<int, ?int> $pairs
+     * @param array<int, list<int>> $fits returned lines that fit each sent one
+     * @return array<int, ?int>
+     */
+    private static function augment(array $pairs, array $fits): array
+    {
+        $owner = array_flip(array_filter($pairs, is_int(...)));
+        // Reset only by a path found: what a failed search has seen leads nowhere for the next one either.
+        $from = [];
+
+        foreach (array_keys($pairs, null, true) as $start) {
+            for ($queue = [$start], $q = 0; $q < count($queue); $q++) {
+                foreach ($fits[$queue[$q]] as $j) {
+                    if (isset($from[$j])) {
+                        continue;
+                    }
+
+                    $from[$j] = $queue[$q];
+
+                    if (isset($owner[$j])) {
+                        $queue[] = $owner[$j];
+                        continue;
+                    }
+
+                    for ($free = $j; $free !== null; $free = $next) {
+                        $i = $from[$free];
+                        $next = $pairs[$i];
+                        $pairs[$i] = $free;
+                        $owner[$free] = $i;
+                    }
+
+                    $from = [];
+                    break 2;
                 }
             }
         }

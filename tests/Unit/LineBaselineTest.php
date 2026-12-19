@@ -141,6 +141,23 @@ it('reports a field the answer lacks as unverified, never as a difference', func
         ->unconfirmed->toBe(['product', 'qty', 'unit_price', 'vat_rate']);
 });
 
+it('pairs ambiguous lines without a conflict whenever the whole set allows it', function () {
+    $sent = static fn (int $qty) => ['ref_ext' => "evo:line:{$qty}", 'qty' => $qty] + adolibarrSentLines()[0];
+    $read = static fn (?int $qty) => array_diff_key(['qty' => $qty, 'total_ht' => null] + adolibarrReadLines()[0], ['ref_ext' => 1, 'vat_src_code' => 1]);
+
+    foreach ([[$read(null), $read(1)], [$read(1), $read(null)]] as $lines) {
+        expect(adolibarrCompare([$sent(1), $sent(2)], $lines))->hasConflicts()->toBeFalse()->unconfirmed->toBe(['qty']);
+    }
+
+    // Every line of quantity 2 has to take the place of one of quantity 1.
+    $many = [...array_fill(0, 150, $sent(1)), ...array_fill(0, 150, $sent(2))];
+    $lines = [...array_fill(0, 150, $read(null)), ...array_fill(0, 150, $read(1))];
+
+    expect(adolibarrCompare($many, $lines))->hasConflicts()->toBeFalse()->unconfirmed->toBe(['qty'])
+        // One quantity 1 too many is one difference, however the rest is paired.
+        ->and(adolibarrConflicts(adolibarrCompare($many, [$read(1)] + $lines)))->toBe([['evo:line:2', 'qty', '2', '1']]);
+});
+
 it('finds a non-perceived VAT flag nobody sent', function () {
     expect(adolibarrConflicts(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '1']]))))->toBe([[ADOLIBARR_LINE_0, 'vat_npr', '0', '1']])
         ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '2']]))->matches())->toBeTrue();
