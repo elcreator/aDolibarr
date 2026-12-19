@@ -373,6 +373,26 @@ final readonly class LineBaseline
     }
 
     /**
+     * The lines of an answer in the words of a baseline, without their `ref_ext`; null is a field the answer does not
+     * show, also a product nothing proves.
+     *
+     * @param array<mixed> $lines `lines` of `GET /orders/{id}`
+     * @return list<array<string, ?string>>
+     */
+    public static function returned(array $lines): array
+    {
+        return array_map(static function (mixed $line): array {
+            $row = self::found(is_array($line) ? $line : []);
+
+            if (!str_starts_with((string) $row['product'], 'id:') && (!$row['has_id'] || !$row['has_label'])) {
+                $row['product'] = null;
+            }
+
+            return array_diff_key($row, ['ref' => true, 'has_id' => true, 'has_label' => true]);
+        }, array_values($lines));
+    }
+
+    /**
      * The compared fields of a line, sent or returned; null is "not given", never a default.
      *
      * @param array<string, mixed> $line

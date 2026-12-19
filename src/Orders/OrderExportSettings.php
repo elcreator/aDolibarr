@@ -110,7 +110,13 @@ final readonly class OrderExportSettings
     /** Whether an order with these source statuses is cancelled and fully refunded, so its Dolibarr order is cancelled. */
     public function cancels(int $status, int $paymentStatus): bool
     {
-        return $this->cancelOnRefund && in_array($status, $this->cancelStatuses, true) && in_array($paymentStatus, $this->refundedStatuses, true);
+        return $this->cancelOnRefund && $this->cancelledInShop($status, $paymentStatus);
+    }
+
+    /** Whether the shop order is cancelled and fully refunded, whatever is done about it. */
+    public function cancelledInShop(int $status, int $paymentStatus): bool
+    {
+        return in_array($status, $this->cancelStatuses, true) && in_array($paymentStatus, $this->refundedStatuses, true);
     }
 
     /** The trigger in force for a payment method. */

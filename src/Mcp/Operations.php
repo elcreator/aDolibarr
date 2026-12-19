@@ -12,6 +12,8 @@ use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\LineBaseline;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
+use Elcreator\aDolibarr\Reconciliation\OrderAccess;
+use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Connections\Connection;
@@ -37,6 +39,7 @@ use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\AdminFailure;
 use Elcreator\aFina\Admin\Operations as AfinaOperations;
 use Elcreator\aFina\Admin\WriteGate;
+use Elcreator\aFina\Reconciliation\ReconciliationException;
 use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Security\Permissions;
@@ -254,8 +257,40 @@ final class Operations
             'export' => $export,
             'dolibarr' => $remote,
             'line_check' => $lineCheck,
+            'reconciliation' => $this->reconciliation($connection)?->view($orderId),
             'deliveries' => $deliveries,
         ];
+    }
+
+    /**
+     * Reads the Dolibarr order of one completed export now and has aFina compare it, also when nothing is known to be
+     * wrong. Nothing is written to Dolibarr; a difference opens a review in aFina, and a repaired one closes it.
+     *
+     * @param array<string, mixed> $a
+     */
+    public function orderRecheck(array $a): array
+    {
+        $this->writeGate();
+        $this->access->require(Permissions::MANAGE);
+        $this->requireKernel();
+        $orderId = $this->orderId($a);
+        $connection = $this->connection($a);
+
+        if (!in_array($connection->status(), OrderAccess::ACTIVE, true)) {
+            throw AdminFailure::conflict('The Dolibarr connection is not active, so its orders are not read.');
+        }
+
+        try {
+            $result = $this->reconciliation($connection)?->recheck($orderId);
+        } catch (ReconciliationException $e) {
+            throw AdminFailure::conflict($e->getMessage());
+        }
+
+        if ($result === null) {
+            throw AdminFailure::notFound("Order {$orderId} has no completed export on this connection.");
+        }
+
+        return ['order' => $orderId, 'connection_id' => $connection->id(), 'outcome' => $result->outcome, 'reconciliation' => OrderReconciliation::describe($result->record)];
     }
 
     // ---------------------------------------------------------------- writes
@@ -770,6 +805,12 @@ final class Operations
     {
         return new AdminFailure('adolibarr.dolibarr_error', "Dolibarr refused the lookup ({$e->errorCode}).", 502,
             ['dolibarr_code' => $e->errorCode, 'remedy' => self::remedy($e->errorCode)]);
+    }
+
+    /** null on an aFina without reconciliation. */
+    private function reconciliation(Connection $connection): ?OrderReconciliation
+    {
+        return OrderReconciliation::make($this->app, OrderAccess::forConnection($connection, $this->app, $this->config()));
     }
 
     private function client(Connection $connection): DolibarrClient

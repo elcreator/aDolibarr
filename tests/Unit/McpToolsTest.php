@@ -498,7 +498,7 @@ it('loads no MCP class on a site without eMCP', function () {
 });
 
 it('names every tool adolibarr.*, gates it by the aFina permission and marks the writes', function () {
-    $writes = ['MappingSaveTool', 'ExportRetryTool'];
+    $writes = ['MappingSaveTool', 'ExportRetryTool', 'OrderRecheckTool'];
     $names = [];
 
     foreach (ToolProvider::TOOLS as $class) {
@@ -516,7 +516,7 @@ it('names every tool adolibarr.*, gates it by the aFina permission and marks the
 
         match ($short) {
             'MappingSaveTool' => expect($tool->annotations())->not->toHaveKey('destructiveHint'),
-            'ExportRetryTool' => expect($tool->annotations())->toBe(['destructiveHint' => false]),
+            'ExportRetryTool', 'OrderRecheckTool' => expect($tool->annotations())->toBe(['destructiveHint' => false]),
             default => expect($tool->annotations())->toBe(['readOnlyHint' => true], $short),
         };
 
