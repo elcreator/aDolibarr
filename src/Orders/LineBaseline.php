@@ -52,7 +52,8 @@ final readonly class LineBaseline
         $rows = [];
 
         foreach ($lines as $line) {
-            $row = self::row($line);
+            // What a draft leaves out is empty; only in an answer it is unknown.
+            $row = self::row(['desc' => $line['desc'] ?? ''] + $line + ['label' => null]);
 
             foreach (self::DEFAULTS as $field => $default) {
                 $row[$field] ??= $default;
@@ -100,8 +101,7 @@ final readonly class LineBaseline
             return $this->compareHash($remote);
         }
 
-        // Dolibarr returns `fk_product: null` for a free-text line; without the key nothing is known of the product.
-        $found = array_map(static fn (array $line) => self::row($line) + ['has_id' => array_key_exists('fk_product', $line)], $remote);
+        $found = array_map(self::found(...), $remote);
         $conflicts = $unverified = $unconfirmed = [];
 
         foreach ($this->pair($found) as $i => $j) {
@@ -275,7 +275,7 @@ final readonly class LineBaseline
 
     /**
      * @param array<string, ?string> $sent
-     * @param array<string, string|bool|null> $found a row() with `has_id`
+     * @param array<string, string|bool|null> $found a found() row
      * @return array{list<string>, list<string>} fields that differ, fields without evidence
      */
     private static function differences(array $sent, array $found): array
@@ -291,8 +291,13 @@ final readonly class LineBaseline
                 if ($found[$field] !== '0') {
                     $unknown[] = $field;
                 }
-            } elseif ($found[$field] === null || $sent[$field] === null
-                || ($field === 'product' && !$found['has_id'] && str_starts_with($sent[$field], 'id:'))) {
+            } elseif ($sent[$field] === null) {
+                $unknown[] = $field;
+            } elseif ($field === 'product') {
+                if ($found['product'] !== $sent['product']) {
+                    self::otherProduct($sent['product'], $found) ? $different[] = $field : $unknown[] = $field;
+                }
+            } elseif ($found[$field] === null) {
                 $unknown[] = $field;
             } elseif ($found[$field] !== $sent[$field]) {
                 $different[] = $field;
@@ -316,6 +321,34 @@ final readonly class LineBaseline
     }
 
     /**
+     * Whether a returned product that does not equal the sent one is another one, not just one the
+     * answer lacks the fields of.
+     *
+     * @param array<string, string|bool|null> $found a found() row
+     */
+    private static function otherProduct(string $sent, array $found): bool
+    {
+        return match (true) {
+            str_starts_with((string) $found['product'], 'id:') => true,
+            str_starts_with($sent, 'id:') => $found['has_id'],
+            default => $found['product'] !== null && $found['has_label'],
+        };
+    }
+
+    /**
+     * The row() of a returned line, and which product fields the answer has. Dolibarr returns
+     * `fk_product: null` for a free-text line and `label: null` for one without a label; without
+     * the keys neither is known.
+     *
+     * @param array<string, mixed> $line
+     * @return array<string, string|bool|null>
+     */
+    private static function found(array $line): array
+    {
+        return self::row($line) + ['has_id' => array_key_exists('fk_product', $line), 'has_label' => array_key_exists('label', $line)];
+    }
+
+    /**
      * The compared fields of a line, sent or returned; null is "not given", never a default.
      *
      * @param array<string, mixed> $line
@@ -331,7 +364,8 @@ final readonly class LineBaseline
             // A free-text label may name a person: enough of its hash to tell labels apart is kept.
             'product' => match (true) {
                 $id > 0 => "id:{$id}",
-                array_intersect_key($line, ['fk_product' => 1, 'label' => 1, 'desc' => 1]) === [] => null,
+                // No text is an empty one only if the line has both fields.
+                $label === '' && !(array_key_exists('label', $line) && isset($line['desc'])) => null,
                 default => 'text:' . substr(hash('sha256', $label), 0, 16),
             },
             'vat_code' => isset($line['vat_src_code']) ? trim((string) $line['vat_src_code']) : null,

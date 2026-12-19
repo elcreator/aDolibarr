@@ -753,6 +753,30 @@ it('does not validate on a read-back without the quantity of a line, and tries a
     expect($stack->subscriber->handle($event)->kind)->toBe('succeeded');
 });
 
+it('does not flag a free-text line whose text the read-back leaves out, and tries again', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->sku2Linked = false;
+    $free = static function (array $order, array $text): array {
+        $i = array_search('evo:line:1:DEMO-SKU-2', array_column($order['lines'], 'ref_ext'), true);
+        $order['lines'][$i] = ['fk_product' => null] + $text + array_diff_key($order['lines'][$i], ['label' => 1, 'desc' => 1]);
+
+        return $order;
+    };
+    $dolibarr->tamper = static fn (array $order) => $free($order, []);
+    $stack = adolibarrOrderStack($dolibarr, ['sales_order' => ['unmapped_line' => 'free_text']]);
+    $event = adolibarrView(adolibarrCapture(), $stack->subscriber->id());
+
+    $e = adolibarrCaught(fn () => $stack->subscriber->handle($event));
+    expect($e)->toBeInstanceOf(RetryableIntegrationException::class)
+        ->and($e->getMessage())->toStartWith('INVALID_RESPONSE:')->toContain('does not show product')
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('created')
+        ->and($dolibarr->validations)->toBe(0);
+
+    $dolibarr->tamper = static fn (array $order) => $free($order, ['label' => null, 'desc' => 'DEMO-SKU-2 Demo poster']);
+    expect($stack->subscriber->handle($event)->kind)->toBe('succeeded')
+        ->and($dolibarr->creates)->toBe(1);
+});
+
 it('waits for the operator on a refused lookup or create and runs again after the fix, with one POST', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $stack = adolibarrOrderStack($dolibarr);

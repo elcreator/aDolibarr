@@ -172,6 +172,70 @@ it('takes a linked line returned without its product id as unconfirmed, a null i
         ))->hasConflicts()->toBeFalse()->unconfirmed->toBe(['product']);
 });
 
+it('takes a free-text label the answer does not show as unconfirmed, not as changed', function (array $text, array $conflicts, array $unconfirmed) {
+    $sent = [['ref_ext' => 'evo:line:shipping', 'desc' => 'Shipping', 'label' => 'Shipping', 'product_type' => 1, 'qty' => 1, 'subprice' => 4, 'tva_tx' => 20]];
+    $read = array_diff_key(adolibarrFixture('order-lines')['body'][2], ['label' => 1, 'desc' => 1]);
+    $result = adolibarrCompare($sent, [$text + ['ref_ext' => 'evo:line:shipping'] + $read]);
+
+    expect($read)->toHaveKey('fk_product', null)
+        ->and($result->conflictFields())->toBe($conflicts)
+        ->and($result->unconfirmed)->toBe($unconfirmed);
+})->with([
+    'neither field' => [[], [], ['product']],
+    'both null' => [['label' => null, 'desc' => null], [], ['product']],
+    'no label, desc null' => [['desc' => null], [], ['product']],
+    'no label, desc empty' => [['desc' => ''], [], ['product']],
+    'no label, another desc' => [['desc' => 'Courier'], [], ['product']],
+    'no label, same desc' => [['desc' => 'Shipping'], [], []],
+    'label null, no desc' => [['label' => null], [], ['product']],
+    'label empty, no desc' => [['label' => ''], [], ['product']],
+    'label null, same desc' => [['label' => null, 'desc' => 'Shipping'], [], []],
+    'label null, another desc' => [['label' => null, 'desc' => 'Courier'], ['product'], []],
+    'label null, desc empty' => [['label' => null, 'desc' => ''], ['product'], []],
+    'both empty' => [['label' => '', 'desc' => ''], ['product'], []],
+    'another label, no desc' => [['label' => 'Courier'], ['product'], []],
+    'same label, no desc' => [['label' => 'Shipping'], [], []],
+    'a linked product, no text' => [['fk_product' => '1'], ['product'], []],
+]);
+
+it('takes a null product id as a free-text line, whether or not its text is shown', function () {
+    $read = adolibarrReadLines();
+    $read[0] = ['fk_product' => null] + array_diff_key($read[0], ['label' => 1, 'desc' => 1]);
+
+    expect(adolibarrConflicts(adolibarrCompare(adolibarrSentLines(), $read)))->toBe([[ADOLIBARR_LINE_0, 'product', 'id:1', null]]);
+});
+
+it('never takes a missing, null or empty field as changed', function (string $key, string $field, bool $required, mixed $empty = null) {
+    $free = ['fk_product' => null, 'product_type' => 1, 'vat_src_code' => 'RED', 'label' => 'Courier', 'desc' => 'Courier'];
+    $sent = adolibarrSentLines([0 => $free]);
+    $read = adolibarrReadLines([0 => $free]);
+    $cases = [array_diff_key($read[0], [$key => 1]), [$key => null] + $read[0], ...($empty === '' ? [] : [[$key => ''] + $read[0]])];
+
+    foreach ($cases as $line) {
+        $result = adolibarrCompare($sent, [$line, $read[1], $read[2]]);
+
+        expect($result->conflicts)->toBe([])
+            ->and($result->unverified)->toContain($field)
+            ->and($result->unconfirmed)->toBe($required ? [$field] : []);
+    }
+
+    // An empty VAT code is the one empty string that says something: the line has none.
+    if ($empty === '') {
+        expect(adolibarrCompare($sent, [[$key => ''] + $read[0], $read[1], $read[2]])->conflictFields())->toBe([$field]);
+    }
+})->with([
+    ['qty', 'qty', true],
+    ['subprice', 'unit_price', true],
+    ['tva_tx', 'vat_rate', true],
+    ['vat_src_code', 'vat_code', true, ''],
+    ['remise_percent', 'discount', false],
+    ['info_bits', 'vat_npr', false],
+    ['localtax1_tx', 'local_tax1', false],
+    ['localtax2_tx', 'local_tax2', false],
+    ['product_type', 'line_type', false],
+    ['total_ht', 'tax_base', false],
+]);
+
 it('finds a non-perceived VAT flag nobody sent', function () {
     expect(adolibarrConflicts(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '1']]))))->toBe([[ADOLIBARR_LINE_0, 'vat_npr', '0', '1']])
         ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '2']]))->matches())->toBeTrue();

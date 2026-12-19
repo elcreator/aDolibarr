@@ -27,7 +27,7 @@ differences is taken.
 
 | Field | Dolibarr field | Compared with |
 | --- | --- | --- |
-| `product` | `fk_product`, for a free-text line `label` or `desc` | as sent. `fk_product: null` is a free-text line; an answer without `fk_product` leaves a linked product `unverified` |
+| `product` | `fk_product`, for a free-text line `label` or `desc` | as sent. `fk_product: null` is a free-text line; an answer without `fk_product` leaves a linked product `unverified`. `label: null` is a line without a label, whose text is `desc`; an answer without `label` confirms a text by an equal `desc`, but a different, empty or missing one leaves it `unverified` |
 | `qty`, `unit_price`, `vat_rate` | `qty`, `subprice`, `tva_tx` | as sent |
 | `vat_code` | `vat_src_code` | the code sent; none if none was sent |
 | `discount` | `remise_percent` | `0`, aDolibarr sends none |
@@ -36,7 +36,8 @@ differences is taken.
 | `line_type` | `product_type` | as sent, free-text lines only: Dolibarr takes it from a linked product |
 | `tax_base` | `total_ht` | quantity × price less discount. Half a cent is rounding; up to 0.50 is `unverified`, since Dolibarr's rounding settings (`MAIN_MAX_DECIMALS_TOT`, `MAIN_ROUNDING_RULE_TOT`) may explain it; more is a difference |
 
-A field that Dolibarr's answer does not contain is `unverified`, not a difference. The export
+A field that Dolibarr's answer does not contain, or returns as `null` or, for a number, as an empty
+string, is `unverified`, not a difference. An empty `vat_src_code` means that the line has no code. The export
 goes on and lists it in its receipt, unless it is the product, quantity, price or VAT rate, or a VAT code that
 was sent: then the order is not validated and the delivery is tried again (`INVALID_RESPONSE`).
 
