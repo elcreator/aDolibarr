@@ -296,6 +296,33 @@ it('keeps the version 1 verdict for an old hash and lists what it leaves unverif
         ->and(LineBaseline::fromMetadata(null))->toBeNull();
 });
 
+it('takes an old hash as unconfirmed while a field it covers is missing', function (array $sent, array $missing, array $unconfirmed) {
+    $free = ['fk_product' => null, 'label' => 'Poster', 'desc' => 'Poster'];
+    $meta = ['lines_hash' => DolibarrOrderDraft::hashLines(adolibarrSentLines([0 => $sent, 1 => $free]))];
+    $read = adolibarrReadLines([0 => $sent, 1 => $free]);
+    $baseline = LineBaseline::fromMetadata($meta);
+
+    expect($baseline->compare($read)->matches())->toBeTrue();
+
+    foreach ($missing as $i => $keys) {
+        $read[$i] = array_diff_key($read[$i], array_flip($keys));
+    }
+
+    $result = $baseline->compare($read);
+
+    expect($result->conflicts)->toBe([])
+        ->and($result->unconfirmed)->toBe($unconfirmed)
+        ->and(array_diff($unconfirmed, $result->unverified))->toBe([]);
+})->with([
+    'quantity' => [[], [0 => ['qty']], ['qty']],
+    'price and VAT rate' => [[], [0 => ['subprice', 'tva_tx']], ['unit_price', 'vat_rate']],
+    'a zero VAT rate, which hashes like a missing one' => [['tva_tx' => 0], [0 => ['tva_tx']], ['vat_rate']],
+    'product id' => [[], [0 => ['fk_product']], ['product']],
+    'text' => [[], [1 => ['label', 'desc']], ['product']],
+    'label, with the same desc' => [[], [1 => ['label']], []],
+    'label of a linked line' => [[], [0 => ['label', 'desc']], []],
+]);
+
 it('never changes the version 1 hash of the recorded order', function () {
     expect(DolibarrOrderDraft::hashLines(adolibarrSentLines()))->toBe('894872cbee1004c8653f0b028b8b1b139f96c614f5cac01a09d8a14a5fa0150d');
 });

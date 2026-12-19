@@ -42,7 +42,7 @@ goes on and lists it in its receipt, unless it is the product, quantity, price o
 was sent: then the order is not validated and the delivery is tried again (`INVALID_RESPONSE`).
 
 What was sent is stored with the order's reference. Orders exported by aDolibarr up to 0.1.10 have
-only a hash of product, quantity, price and VAT rate. They are still compared by it, and a discount or
+only a hash of product, quantity, price and VAT rate. They are still compared by it, once the answer has all four for every line, and a discount or
 NPR flag is a difference, since those versions never sent one. The other fields are reported as
 `unverified`; what Dolibarr holds now is never taken as what was sent.
 

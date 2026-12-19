@@ -146,11 +146,32 @@ final readonly class LineBaseline
         return array_values(array_filter(self::FIELDS, static fn (string $field) => isset($fields[$field])));
     }
 
-    /** @param list<array<string, mixed>> $remote */
+    /**
+     * The hash reads a missing field as 0 or '', so it proves nothing, equal or not, while a field
+     * it covers is missing.
+     *
+     * @param list<array<string, mixed>> $remote
+     */
     private function compareHash(array $remote): LineComparison
     {
-        $conflicts = DolibarrOrderDraft::hashLines($remote) === $this->hash ? [] : [['line' => '', 'field' => 'lines', 'expected' => null, 'actual' => null]];
-        $unverified = array_fill_keys(self::UNVERIFIED_V1, true);
+        $same = DolibarrOrderDraft::hashLines($remote) === $this->hash;
+        $unconfirmed = [];
+
+        foreach (array_map(self::found(...), $remote) as $row) {
+            foreach (self::CORE as $field) {
+                if ($row[$field] === null) {
+                    $unconfirmed[$field] = true;
+                }
+            }
+
+            // An equal hash has seen the text that was sent; a different one may be due to the missing key.
+            if (!$same && !str_starts_with((string) $row['product'], 'id:') && !($row['has_id'] && $row['has_label'])) {
+                $unconfirmed['product'] = true;
+            }
+        }
+
+        $conflicts = $same || $unconfirmed !== [] ? [] : [['line' => '', 'field' => 'lines', 'expected' => null, 'actual' => null]];
+        $unverified = array_fill_keys(self::UNVERIFIED_V1, true) + $unconfirmed;
 
         foreach ($remote as $i => $line) {
             $row = self::row($line);
@@ -164,7 +185,7 @@ final readonly class LineBaseline
             }
         }
 
-        return new LineComparison(1, $conflicts, self::ordered($unverified));
+        return new LineComparison(1, $conflicts, self::ordered($unverified), self::ordered($unconfirmed));
     }
 
     /**
