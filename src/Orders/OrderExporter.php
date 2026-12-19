@@ -537,7 +537,7 @@ final class OrderExporter
         $mismatch = match (true) {
             (string) $remote['ref_ext'] !== (string) ($meta['ref_ext'] ?? '') => 'ref_ext',
             (int) ($remote['socid'] ?? 0) !== (int) ($meta['socid'] ?? 0) => 'thirdparty',
-            $lines === null || !$lines->matches() => 'lines',
+            $lines === null || $lines->hasConflicts() => 'lines',
             default => null,
         };
 
@@ -545,7 +545,7 @@ final class OrderExporter
             // Kept linked, so no replay creates a second order.
             $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'conflict', 'conflict' => $mismatch] + $meta));
 
-            $detail = $mismatch === 'lines' ? (string) $lines?->describe() : '';
+            $detail = $mismatch === 'lines' ? ($lines === null ? 'no record of the lines that were sent is left' : $lines->describe()) : '';
 
             throw new SyncFailure('ORDER_STATE_CONFLICT', "Dolibarr order {$id} differs from the EVO order ({$mismatch})"
                 . ($detail === '' ? '' : ": {$detail}") . '; adjust it in Dolibarr.');

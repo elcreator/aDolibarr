@@ -29,7 +29,8 @@ first lines and fields that differ, for example
 | `qty`, `unit_price`, `vat_rate` | `qty`, `subprice`, `tva_tx` | as sent |
 | `vat_code` | `vat_src_code` | the code sent; none if none was sent |
 | `discount` | `remise_percent` | `0`, aDolibarr sends none |
-| `vat_npr`, `local_tax1`, `local_tax2` | `info_bits` (bit 1), `localtax1_tx`, `localtax2_tx` | `0`, aDolibarr sends none |
+| `vat_npr` | `info_bits` (bit 1) | `0`, aDolibarr sends none |
+| `local_tax1`, `local_tax2` | `localtax1_tx`, `localtax2_tx` | any rate is `unverified`: aDolibarr sends none, but Dolibarr may add the seller's local taxes itself |
 | `line_type` | `product_type` | as sent, free-text lines only: Dolibarr takes it from a linked product |
 | `tax_base` | `total_ht` | quantity × price less discount. Half a cent is rounding; up to 0.50 is `unverified`, since Dolibarr's rounding settings (`MAIN_MAX_DECIMALS_TOT`, `MAIN_ROUNDING_RULE_TOT`) may explain it; more is a difference |
 
@@ -38,12 +39,15 @@ goes on and lists it in its receipt, unless it is the product, quantity, price o
 was sent: then the order is not validated and the delivery is tried again (`INVALID_RESPONSE`).
 
 What was sent is stored with the order's reference. Orders exported by aDolibarr up to 0.1.10 have
-only a hash of product, quantity, price and VAT rate. They are still compared by it, and all other
-fields are reported as `unverified`; what Dolibarr holds now is never taken as what was sent.
+only a hash of product, quantity, price and VAT rate. They are still compared by it, and a discount or
+NPR flag is a difference, since those versions never sent one. The other fields are reported as
+`unverified`; what Dolibarr holds now is never taken as what was sent.
 
 `adolibarr.order` ([MCP tools](mcp.md)) runs the same comparison on completed exports and only reports
 it. In code: `LineBaseline::fromMetadata($reference->metadata)?->compare($order['lines'])` returns a
-`LineComparison` with `conflicts`, `unverified` and `matches()`.
+`LineComparison` with `conflicts`, `unverified`, `unconfirmed` (fields an order must not be validated
+without) and `matches()`, which is true only without conflicts and unconfirmed fields. It is null for
+a reference without a stored baseline: nothing can be said then.
 
 ## Customer
 

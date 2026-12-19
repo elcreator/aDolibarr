@@ -137,16 +137,20 @@ it('reports a field the answer lacks as unverified, never as a difference', func
     // A code that was sent, or a core field, has to be seen before the order may be validated.
     expect(adolibarrCompare(adolibarrSentLines([0 => ['vat_src_code' => 'RED']]), $without)->unconfirmed)->toBe(['vat_code'])
         ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([2 => ['qty' => null]]))->unconfirmed)->toBe(['qty'])
-        ->and(adolibarrCompare(adolibarrSentLines(), [null, null, null])->unconfirmed)->toBe(['product', 'qty', 'unit_price', 'vat_rate']);
+        ->and(adolibarrCompare(adolibarrSentLines(), [null, null, null]))->matches()->toBeFalse()->hasConflicts()->toBeFalse()
+        ->unconfirmed->toBe(['product', 'qty', 'unit_price', 'vat_rate']);
 });
 
-it('finds a non-perceived VAT flag and local taxes nobody sent', function (array $change, string $field, string $actual) {
-    expect(adolibarrConflicts(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => $change]))))->toBe([[ADOLIBARR_LINE_0, $field, '0', $actual]]);
-})->with([
-    'NPR' => [['info_bits' => '1'], 'vat_npr', '1'],
-    'local tax 1' => [['localtax1_tx' => '5.2000'], 'local_tax1', '5.2'],
-    'local tax 2' => [['localtax2_tx' => '-15.0000'], 'local_tax2', '-15'],
-]);
+it('finds a non-perceived VAT flag nobody sent', function () {
+    expect(adolibarrConflicts(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '1']]))))->toBe([[ADOLIBARR_LINE_0, 'vat_npr', '0', '1']])
+        ->and(adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['info_bits' => '2']]))->matches())->toBeTrue();
+});
+
+it('reports local taxes as unverified, since Dolibarr may add those of the seller itself', function () {
+    $result = adolibarrCompare(adolibarrSentLines(), adolibarrReadLines([0 => ['localtax1_tx' => '5.2000'], 1 => ['localtax2_tx' => '-15.0000']]));
+
+    expect($result->matches())->toBeTrue()->and($result->unverified)->toBe(['local_tax1', 'local_tax2']);
+});
 
 it('compares the goods or service type of free-text lines only', function () {
     $free = static fn (mixed $type) => ['fk_product' => null, 'product_type' => $type];
@@ -188,6 +192,9 @@ it('keeps the version 1 verdict for an old hash and lists what it leaves unverif
         ->and($same->unconfirmed)->toBe([])
         ->and($changed->conflictFields())->toBe(['lines'])
         ->and($changed->describe())->toBe('')
+        // No version that stored only the hash sent a discount or the NPR flag.
+        ->and(adolibarrConflicts(LineBaseline::fromMetadata($meta)->compare(adolibarrReadLines([1 => ['remise_percent' => '10']]))))->toBe([[ADOLIBARR_LINE_1, 'discount', '0', '10']])
+        ->and(LineBaseline::fromMetadata($meta)->compare(array_map(fn (array $l) => array_diff_key($l, ['remise_percent' => 1]), adolibarrReadLines()))->unverified)->toContain('discount')
         // A baseline of a later version is not guessed at: the hash next to it decides.
         ->and(LineBaseline::fromMetadata($meta + ['lines' => ['version' => 3, 'rows' => []]])->version)->toBe(1)
         ->and(LineBaseline::fromMetadata(['state' => 'created']))->toBeNull()

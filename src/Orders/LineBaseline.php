@@ -16,8 +16,8 @@ final readonly class LineBaseline
 
     public const FIELDS = ['product', 'qty', 'unit_price', 'vat_rate', 'vat_code', 'discount', 'vat_npr', 'local_tax1', 'local_tax2', 'line_type', 'tax_base'];
 
-    /** What a version 1 baseline says nothing about. */
-    public const UNVERIFIED_V1 = ['vat_code', 'discount', 'vat_npr', 'local_tax1', 'local_tax2', 'line_type', 'tax_base'];
+    /** What a version 1 baseline says nothing about. Discount and NPR are known: no version that wrote it sent them. */
+    public const UNVERIFIED_V1 = ['vat_code', 'local_tax1', 'local_tax2', 'line_type', 'tax_base'];
 
     /** Dolibarr field and decimals of the numeric fields; the decimals are those Dolibarr keeps (`qty` is a float there). */
     private const NUMBERS = [
@@ -30,7 +30,10 @@ final readonly class LineBaseline
     ];
 
     /** Stored by Dolibarr for what a draft leaves out. */
-    private const DEFAULTS = ['vat_code' => '', 'discount' => '0', 'vat_npr' => '0', 'local_tax1' => '0', 'local_tax2' => '0'];
+    private const DEFAULTS = ['vat_code' => '', 'discount' => '0', 'vat_npr' => '0'];
+
+    /** Not sent, and Dolibarr may add the local taxes of the seller by itself: only their absence is certain. */
+    private const LOCAL_TAXES = ['local_tax1', 'local_tax2'];
 
     private const CORE = ['product', 'qty', 'unit_price', 'vat_rate'];
 
@@ -57,7 +60,7 @@ final readonly class LineBaseline
 
             // Dolibarr takes the type of a linked product from the product, whatever was sent.
             $row['line_type'] = str_starts_with((string) $row['product'], 'id:') ? null : $row['line_type'];
-            unset($row['tax_base']);
+            unset($row['tax_base'], $row['local_tax1'], $row['local_tax2']);
             $rows[] = $row;
         }
 
@@ -94,8 +97,7 @@ final readonly class LineBaseline
         $remote = array_values(array_map(static fn ($line) => is_array($line) ? $line : [], $remote));
 
         if ($this->version === 1) {
-            return new LineComparison(1, DolibarrOrderDraft::hashLines($remote) === $this->hash ? []
-                : [['line' => '', 'field' => 'lines', 'expected' => null, 'actual' => null]], self::UNVERIFIED_V1);
+            return $this->compareHash($remote);
         }
 
         $found = array_map(self::row(...), $remote);
@@ -131,9 +133,37 @@ final readonly class LineBaseline
             $conflicts[] = ['line' => self::name($row, $j), 'field' => 'extra_line', 'expected' => null, 'actual' => null];
         }
 
-        $ordered = static fn (array $fields) => array_values(array_filter(self::FIELDS, static fn (string $f) => isset($fields[$f])));
+        return new LineComparison(self::VERSION, $conflicts, self::ordered($unverified), self::ordered($unconfirmed));
+    }
 
-        return new LineComparison(self::VERSION, $conflicts, $ordered($unverified), $ordered($unconfirmed));
+    /**
+     * @param array<string, true> $fields
+     * @return list<string>
+     */
+    private static function ordered(array $fields): array
+    {
+        return array_values(array_filter(self::FIELDS, static fn (string $field) => isset($fields[$field])));
+    }
+
+    /** @param list<array<string, mixed>> $remote */
+    private function compareHash(array $remote): LineComparison
+    {
+        $conflicts = DolibarrOrderDraft::hashLines($remote) === $this->hash ? [] : [['line' => '', 'field' => 'lines', 'expected' => null, 'actual' => null]];
+        $unverified = array_fill_keys(self::UNVERIFIED_V1, true);
+
+        foreach ($remote as $i => $line) {
+            $row = self::row($line);
+
+            foreach (['discount', 'vat_npr'] as $field) {
+                if ($row[$field] === null) {
+                    $unverified[$field] = true;
+                } elseif ($row[$field] !== self::DEFAULTS[$field]) {
+                    $conflicts[] = ['line' => self::name($row, $i), 'field' => $field, 'expected' => self::DEFAULTS[$field], 'actual' => $row[$field]];
+                }
+            }
+        }
+
+        return new LineComparison(1, $conflicts, self::ordered($unverified));
     }
 
     /**
@@ -189,7 +219,11 @@ final readonly class LineBaseline
                 continue;
             }
 
-            if ($found[$field] === null || $sent[$field] === null) {
+            if (in_array($field, self::LOCAL_TAXES, true)) {
+                if ($found[$field] !== '0') {
+                    $unknown[] = $field;
+                }
+            } elseif ($found[$field] === null || $sent[$field] === null) {
                 $unknown[] = $field;
             } elseif ($found[$field] !== $sent[$field]) {
                 $different[] = $field;

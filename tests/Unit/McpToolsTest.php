@@ -262,7 +262,7 @@ it('compares the lines of a completed export with what was sent, without changin
     $check = fn (array $args = []) => ADolibarrTool::operations()->order($this->args + ['order' => '1001'] + $args);
 
     $bind(['lines' => LineBaseline::ofDraft($sent)->toMetadata()]);
-    expect($check()['line_check'])->toBe(['version' => 2, 'matches' => true, 'conflicts' => [], 'unverified' => []])
+    expect($check()['line_check'])->toBe(['version' => 2, 'matches' => true, 'conflicts' => [], 'unverified' => [], 'unconfirmed' => []])
         ->and($check(['remote' => false])['line_check'])->toBeNull();
 
     $sent[0]['vat_src_code'] = 'EXPORT';
@@ -272,7 +272,7 @@ it('compares the lines of a completed export with what was sent, without changin
         ->and($changed['export']['state'])->toBe('validated');
 
     $bind(['lines_hash' => DolibarrOrderDraft::hashLines($sent)]);
-    expect($check()['line_check'])->toBe(['version' => 1, 'matches' => true, 'conflicts' => [], 'unverified' => LineBaseline::UNVERIFIED_V1]);
+    expect($check()['line_check'])->toBe(['version' => 1, 'matches' => true, 'conflicts' => [], 'unverified' => LineBaseline::UNVERIFIED_V1, 'unconfirmed' => []]);
 
     $bind([]);
     expect($check()['line_check'])->toBeNull();

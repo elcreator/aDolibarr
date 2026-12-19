@@ -71,7 +71,7 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
      `lines`, `thirdparty`, `ref_ext`). For `lines`, `line_check.conflicts` names each
      line and field with the sent and the current value. The owner adjusts it in
      Dolibarr, then step 5.
-   - `exported` with `line_check.matches` false: the order was changed in Dolibarr after
+   - `exported` with `line_check.conflicts`: the order was changed in Dolibarr after
      the export. Tell the owner which lines and fields; a retry changes nothing.
    - `not_seen`: no payment of the order reached aDolibarr: it is unpaid, or
      `afina.delivery.list` `{"order": "1001"}` shows why.

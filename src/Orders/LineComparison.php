@@ -27,10 +27,15 @@ final readonly class LineComparison
     ) {
     }
 
-    /** No difference was found; `unverified` says what that does not cover. */
+    public function hasConflicts(): bool
+    {
+        return $this->conflicts !== [];
+    }
+
+    /** No difference, and enough was seen to say so; `unverified` says what that does not cover. */
     public function matches(): bool
     {
-        return $this->conflicts === [];
+        return $this->conflicts === [] && $this->unconfirmed === [];
     }
 
     /** @return list<string> */
@@ -56,10 +61,11 @@ final readonly class LineComparison
         return implode('; ', $out);
     }
 
-    /** @return array{version: int, matches: bool, conflicts: list<array<string, ?string>>, unverified: list<string>} */
+    /** @return array{version: int, matches: bool, conflicts: list<array<string, ?string>>, unverified: list<string>, unconfirmed: list<string>} */
     public function toArray(): array
     {
-        return ['version' => $this->version, 'matches' => $this->matches(), 'conflicts' => $this->conflicts, 'unverified' => $this->unverified];
+        return ['version' => $this->version, 'matches' => $this->matches(), 'conflicts' => $this->conflicts, 'unverified' => $this->unverified,
+            'unconfirmed' => $this->unconfirmed];
     }
 
     private static function quote(?string $value): string

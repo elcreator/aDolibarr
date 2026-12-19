@@ -677,6 +677,19 @@ it('never validates a draft whose VAT code or discount differs at the same rate 
     'discount' => [['remise_percent' => '10', 'total_ht' => '3.60000000'], 'discount 10 instead of 0'],
 ]);
 
+it('exports on a Dolibarr that adds the local taxes of the seller by itself, and says they are unverified', function () {
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->tamper = function (array $order): array {
+        $order['lines'][0]['localtax1_tx'] = '5.2000';
+
+        return $order;
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+
+    expect($stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()))->receipt['exports'][0])
+        ->toMatchArray(['state' => 'validated', 'unverified' => ['local_tax1']]);
+});
+
 it('flags a VAT code that changed while the order was being validated', function () {
     $dolibarr = new AdolibarrFakeDolibarr();
     $dolibarr->tamper = function (array $order) use ($dolibarr): array {
@@ -712,7 +725,7 @@ it('finishes a draft bound before the line baseline on its old hash, and says wh
         ->and($dolibarr->validations)->toBe(0);
 
     $dolibarr->tamper = null;
-    $unverified = ['vat_code', 'discount', 'vat_npr', 'local_tax1', 'local_tax2', 'line_type', 'tax_base'];
+    $unverified = ['vat_code', 'local_tax1', 'local_tax2', 'line_type', 'tax_base'];
 
     expect($stack->subscriber->handle($event)->receipt['exports'][0])->toMatchArray(['state' => 'validated', 'unverified' => $unverified])
         // No baseline is made up from what Dolibarr holds.
