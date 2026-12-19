@@ -164,8 +164,8 @@ final readonly class LineBaseline
                 }
             }
 
-            // An equal hash has seen the text that was sent; a different one may be due to the missing key.
-            if (!$same && !str_starts_with((string) $row['product'], 'id:') && !($row['has_id'] && $row['has_label'])) {
+            // An equal hash has seen the text that was sent, but not whether the line is linked to a product.
+            if (!str_starts_with((string) $row['product'], 'id:') && (!$row['has_id'] || (!$same && !$row['has_label']))) {
                 $unconfirmed['product'] = true;
             }
         }
@@ -317,6 +317,9 @@ final readonly class LineBaseline
             } elseif ($field === 'product') {
                 if ($found['product'] !== $sent['product']) {
                     self::otherProduct($sent['product'], $found) ? $different[] = $field : $unknown[] = $field;
+                } elseif (!$found['has_id'] && !str_starts_with((string) $found['product'], 'id:')) {
+                    // A linked product can have the same text: only a null or 0 id says the line is free text.
+                    $unknown[] = $field;
                 }
             } elseif ($found[$field] === null) {
                 $unknown[] = $field;

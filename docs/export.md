@@ -27,7 +27,7 @@ differences is taken.
 
 | Field | Dolibarr field | Compared with |
 | --- | --- | --- |
-| `product` | `fk_product`, for a free-text line `label` or `desc` | as sent. `fk_product: null` or `0` is a free-text line; a missing or empty `fk_product` leaves a linked product `unverified`. `label: null` is a line without a label, whose text is `desc`; an answer without `label` confirms a text by an equal `desc`, but a different, empty or missing one leaves it `unverified` |
+| `product` | `fk_product`, for a free-text line `label` or `desc` | as sent. `fk_product: null` or `0` is a free-text line; a missing or empty `fk_product` leaves the product `unverified`, also when the text is the same. `label: null` is a line without a label, whose text is `desc`; an answer without `label` confirms a text by an equal `desc`, but a different, empty or missing one leaves it `unverified` |
 | `qty`, `unit_price`, `vat_rate` | `qty`, `subprice`, `tva_tx` | as sent |
 | `vat_code` | `vat_src_code` | the code sent; none if none was sent |
 | `discount` | `remise_percent` | `0`, aDolibarr sends none |

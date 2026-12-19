@@ -201,6 +201,18 @@ it('takes a free-text label the answer does not show as unconfirmed, not as chan
     'a linked product, no text' => [['fk_product' => '1'], ['product'], []],
 ]);
 
+it('does not confirm a free-text line without its product id, even with the same text', function (array $patch) {
+    $free = ['fk_product' => null, 'label' => 'Courier', 'desc' => 'Courier'];
+    $read = adolibarrReadLines([0 => $free]);
+    $read[0] = $patch + array_diff_key($read[0], ['fk_product' => 1]);
+    $sent = adolibarrSentLines([0 => $free]);
+    $old = LineBaseline::fromMetadata(['lines_hash' => DolibarrOrderDraft::hashLines($sent)]);
+
+    foreach ([adolibarrCompare($sent, $read), $old->compare($read)] as $result) {
+        expect($result->conflicts)->toBe([])->and($result->unconfirmed)->toBe(['product'])->and($result->matches())->toBeFalse();
+    }
+})->with(['missing' => [[]], 'empty' => [['fk_product' => '']]]);
+
 it('takes a null product id as a free-text line, whether or not its text is shown', function () {
     $read = adolibarrReadLines();
     $read[0] = ['fk_product' => null] + array_diff_key($read[0], ['label' => 1, 'desc' => 1]);
