@@ -528,7 +528,7 @@ final class OrderExporter
     {
         $remote = $this->client->get("orders/{$id}")->data;
 
-        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['lines']) || !is_array($remote['lines'])) {
+        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['socid'], $remote['lines']) || !is_array($remote['lines'])) {
             throw new SyncFailure('INVALID_RESPONSE', "The read-back of Dolibarr order {$id} has an unexpected shape.", true);
         }
 
@@ -536,7 +536,7 @@ final class OrderExporter
         $lines = LineBaseline::fromMetadata($meta)?->compare($remote['lines']);
         $mismatch = match (true) {
             (string) $remote['ref_ext'] !== (string) ($meta['ref_ext'] ?? '') => 'ref_ext',
-            (int) ($remote['socid'] ?? 0) !== (int) ($meta['socid'] ?? 0) => 'thirdparty',
+            (int) $remote['socid'] !== (int) ($meta['socid'] ?? 0) => 'thirdparty',
             $lines === null || $lines->hasConflicts() => 'lines',
             default => null,
         };

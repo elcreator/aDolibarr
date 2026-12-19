@@ -915,6 +915,7 @@ it('maps export failures to retryable and permanent delivery errors', function (
     'the create meets a 503' => [fn ($s, $d) => $d->onCreate = fn () => Factory::response('', 503), ServiceUnavailableException::class, 'OPERATION_UNKNOWN'],
     'rate limited with Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429, ['Retry-After' => '30']), ServiceUnavailableException::class, 'RATE_LIMITED'],
     'rate limited without Retry-After' => [fn ($s, $d) => $d->onLookup = fn () => Factory::response('', 429), RetryableIntegrationException::class, 'RATE_LIMITED'],
+    'read-back without the thirdparty' => [fn ($s, $d) => $d->tamper = fn (array $o) => array_diff_key($o, ['socid' => 1]), RetryableIntegrationException::class, 'INVALID_RESPONSE'],
     'unparseable read-back' => [fn ($s, $d) => $d->tamper = fn (array $o) => array_diff_key($o, ['lines' => 1]), RetryableIntegrationException::class, 'INVALID_RESPONSE'],
 ]);
 
