@@ -47,7 +47,7 @@ NPR flag is a difference, since those versions never sent one. The other fields 
 `unverified`; what Dolibarr holds now is never taken as what was sent.
 
 `adolibarr.order` ([MCP tools](mcp.md)) runs the same comparison on completed exports and only reports
-it. In code: `LineBaseline::fromMetadata($reference->metadata)?->compare($order['lines'])` returns a
+it; [completed exports](#completed-exports) are also compared on a schedule. In code: `LineBaseline::fromMetadata($reference->metadata)?->compare($order['lines'])` returns a
 `LineComparison` with `conflicts`, `unverified`, `unconfirmed` (fields an order must not be validated
 without) and `matches()`, which is true only without conflicts and unconfirmed fields. It is null for
 a reference without a stored baseline: nothing can be said then.
@@ -156,8 +156,16 @@ When the shop order is cancelled and fully refunded (an aFina `OrderUpdated` who
 `sales_order.cancel_statuses` and whose payment status is one of `sales_order.refunded_statuses`;
 sCommerce `9` canceled and `6` refunded), the exported Dolibarr order is cancelled. The order is read
 from the shop again first. Only the order this export created or adopted (its `ref_ext`) is touched,
-and only while it is validated, not invoiced and without shipments; otherwise the delivery fails
-with `ORDER_CANCEL_BLOCKED` and the operator cancels or credits it in Dolibarr. Replays are no-ops.
+and only while it is validated, not invoiced, without shipments and still has the customer and the lines
+that were exported; otherwise the delivery fails with `ORDER_CANCEL_BLOCKED` and the operator cancels or
+credits it in Dolibarr. Replays are no-ops.
+
+The order is also compared with what aFina last agreed on ([completed exports](#completed-exports)). Any other
+difference, or one a person accepted in aFina before, stops the cancellation with `ORDER_CHANGED_IN_DOLIBARR`:
+a person decides in aFina's Reviews tab and cancels the order in Dolibarr. The order is read once more right
+before the write. If it changed since the checks, or the answer lacks a field they need
+(`ORDER_RECHECK_PENDING`, `INVALID_RESPONSE`), nothing is written and the delivery is tried again. Two workers
+send one cancellation; one whose answer was lost is proven by reading the order, not sent again.
 
 A cancellation that arrives while the export of the order has created the Dolibarr draft but not
 validated it yet does not fail: the export might still validate the draft and overwrite the
@@ -188,3 +196,70 @@ with `sales_order.cancel_on_refund = false`. An operator minimisation policy for
 not let `/status` and `/payment_status` through turns it off as well: order events are not
 subscribed or are skipped, and `adolibarr.status` says "cancellation off: minimisation policy lacks
 status fields".
+
+## Completed exports
+
+An order can be changed in Dolibarr after its export. aDolibarr reads exported orders again and aFina's
+[reconciliation](https://github.com/elcreator/aFina/blob/main/docs/reconciliation.md) compares them with what
+was sent. This only reads Dolibarr: an order is never created, validated, cancelled or repaired by it, and no
+stock moves.
+
+`adolibarr:recheck` runs every `recheck.interval_minutes` (15) through the site's `schedule:run` cron line. For
+each active connection it lists the orders that changed since the last list, reads those of them that were
+exported and look different, then reads what is due: orders aFina was asked to read again, earlier failures, and
+orders not read for `recheck.stale_days`. Each run is bounded by `recheck.max_pages`, `recheck.max_reads` and
+`recheck.max_seconds`; the next one goes on where it stopped. A repeated capture of an exported order sends no
+request: it only marks the order for the next run, however often it arrives.
+
+To check one order now, use *Read both sides again* on its review in aFina's Reviews tab, the `adolibarr.order.recheck`
+tool ([MCP tools](mcp.md)) or the console:
+
+```sh
+php artisan adolibarr:recheck main --order=1001
+```
+
+### What is compared
+
+| Compared | A difference |
+| --- | --- |
+| Owner (`ref_ext`), thirdparty | opens a review |
+| Lines: product, quantity, price, VAT rate and code, discount, NPR flag | opens a review |
+| Line details: local taxes, line type, net amount, VAT code | opens a review when they differ from Dolibarr's earlier answer |
+| Reopened: the order is a draft again after it was validated | opens a review |
+| Cancelled in Dolibarr but not in the shop, or the reverse | opens a review |
+| Status, billed, shipped | followed without a review: shipping, invoicing and closing an order is Dolibarr's work |
+
+| Dolibarr answers | What it means |
+| --- | --- |
+| 404 for the order, and the same key still sees another order of this shop | deleted: review `RECONCILE_MISSING` |
+| 404, and no other order of this shop is seen | unknown: the key, entity or address may be another one. Review `RECONCILE_UNREADABLE` |
+| 403 | not readable for this API user. Review `RECONCILE_UNREADABLE` |
+| 401, timeout, 429, 5xx, no connection, an answer that is no order | says nothing about the order; read again later, no review |
+| an order without one of the compared fields | that field is unknown, never zero or equal. Review `RECONCILE_FIELDS_UNKNOWN`; shipments that cannot be read and a missing billed flag open none |
+
+A person either repairs the order in Dolibarr and presses *Read both sides again*, or accepts the difference with a reason.
+A review closes only after a fresh reading shows that the difference is gone, never because time passed.
+Accepting changes nothing in Dolibarr or in the shop.
+
+### Exports from before this was added
+
+The first runs take in the exports that completed under an older aDolibarr, a part in each run, as they were
+when their export was verified, and then read them. An order that was changed since opens a review. Exports by
+aDolibarr up to 0.1.10 kept only a hash of their lines: the review then says that the lines differ, not which
+ones, and a VAT code is compared only with Dolibarr's earlier answers.
+
+### What is not covered
+
+- A change that keeps all totals may leave the order out of Dolibarr's list of changes (MySQL keeps
+  `tms` when no column of the order itself changes). It is found at the latest after `recheck.stale_days`. The
+  same goes for a shipment that does not change the order's status.
+- Edits of the shop order after its export, other than a full cancellation, are not compared: the order in
+  Dolibarr is compared with what was sent.
+- With `sales_order.cancel_on_refund = false`, an order that stays open in Dolibarr after the shop cancelled it
+  is not reported.
+- Exports that did not finish (a draft in conflict, or left by a cancellation before validation) are not
+  compared; their delivery says where they stand.
+- An order moved to another Multicompany entity looks deleted to a key that cannot see that entity.
+- Dolibarr has no conditional write, so a change made in the moment between the last reading and the
+  cancellation is not noticed before it. The next reading reports it.
+- Invoices, payments and stock movements in Dolibarr are not read.

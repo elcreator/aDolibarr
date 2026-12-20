@@ -280,7 +280,13 @@ final class OrderReconciliation
             $ids = array_map('strval', range($at + 1, $at + self::CHUNK));
 
             foreach ($this->references->reverseMany(DolibarrConnector::ID, OrderExporter::ENTITY, $ids, $scope->connectionId, $scope->environment) as $reference) {
-                $this->quietly(fn () => $this->import($reference));
+                try {
+                    $this->import($reference);
+                } catch (ReconciliationException $e) {
+                    // aFina refuses this one, such as an order linked to another shop order before; the others go on.
+                    $this->quietly(static fn () => throw $e);
+                }
+
                 $imported++;
             }
 

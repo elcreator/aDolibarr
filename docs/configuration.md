@@ -147,6 +147,20 @@ changed environment variable also needs a restart of the process that reads it.
 | `tax.prices_include_tax` | bool, `true` | Shop prices include tax. |
 | `tax.mode` | string, `mapping` | `mapping` uses each line's rate and code, else the `tax_rate` mapping. `none` uses 0 %. |
 
+### Recheck keys
+
+The schedule and bounds of `adolibarr:recheck` ([Completed exports](export.md#completed-exports)). The
+bounds apply to each connection.
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `recheck.interval_minutes` | int, `15` | How often the scheduler runs it, 1 to 60 minutes. `0` leaves it out. |
+| `recheck.max_pages` | int, `20` | Pages of 50 changed orders listed in one run. |
+| `recheck.max_reads` | int, `50` | Orders read by their id in one run, up to three requests each. |
+| `recheck.max_seconds` | int, `45` | No further request starts after so many seconds. |
+| `recheck.stale_days` | int, `7` | An order is read after so many days although Dolibarr listed no change of it. `0`: never. |
+| `recheck.overlap_hours` | int, `14` | How far each list goes back before the last one. It covers the time zone of Dolibarr's database, which the API does not tell; do not go below 13. |
+
 ### Order export keys
 
 The `sales_order.*` keys can also be set per connection. What each one does is in [Order export](export.md).
