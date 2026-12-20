@@ -51,9 +51,9 @@ function adolibarrBindReconciliation(Container $app): void
         $app->make(ReconciliationPoller::class), $app->make(ReconciliationSources::class)));
 }
 
-function adolibarrRecord(string $id = '2', ?string $connection = null): ?ReconciliationRecord
+function adolibarrRecord(string $id = '2', ?string $connection = null, string $environment = 'live'): ?ReconciliationRecord
 {
-    return Container::getInstance()->make(ReconciliationQueries::class)->find(new EntityIdentity('dolibarr', 'live', OrderExporter::ENTITY, $id, $connection ?? ADOLIBARR_OCONN));
+    return Container::getInstance()->make(ReconciliationQueries::class)->find(new EntityIdentity('dolibarr', $environment, OrderExporter::ENTITY, $id, $connection ?? ADOLIBARR_OCONN));
 }
 
 /** Rows of aFina's history, observations and reviews: they do not grow while nothing changes. */

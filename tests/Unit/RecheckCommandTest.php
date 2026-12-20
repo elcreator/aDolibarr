@@ -15,9 +15,11 @@ use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Reconciliation\Classification;
+use Elcreator\aFina\Reconciliation\EntityIdentity;
 use Elcreator\aFina\Reconciliation\Reconciliation;
 use Elcreator\aFina\Reconciliation\ReconciliationReviews;
 use Elcreator\aFina\Reconciliation\ReconciliationSources;
+use Elcreator\aFina\Reconciliation\ScanRequest;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\Security\Permissions;
@@ -56,9 +58,9 @@ beforeEach(function () {
     // A connection with its own Dolibarr, in which shop order 1001 is order 2.
     $this->connect = function (string $account, string $status = 'active', string $environment = 'live'): object {
         $connections = $this->app->make(ConnectionRepository::class);
-        $connection = $connections->upsert(new ConnectionChange('dolibarr', 'erp', $environment, $account, $status, ['base_url' => "https://{$account}.example.test"]));
+        $connection = $connections->upsert(new ConnectionChange('dolibarr', 'erp', $environment, $account, $status, ['base_url' => "https://{$account}-{$environment}.example.test"]));
         $connection = $connections->replaceCredentials($connection->id(), 0, ['api_key' => 'test-key']);
-        $dolibarr = $this->servers["{$account}.example.test"] = new AdolibarrFakeDolibarr();
+        $dolibarr = $this->servers["{$account}-{$environment}.example.test"] = new AdolibarrFakeDolibarr();
         $dolibarr->exists = $dolibarr->validated = true;
         (new ExternalReferenceRepository())->attach(new ReferenceBinding(SyncScope::forConnection($connection, [])->reference(OrderExporter::ENTITY, 'order', '1001'), '2', $this->meta));
 
@@ -108,6 +110,28 @@ it('checks every active connection on its own; one that fails holds up no other'
     $down->list->list = null;
     expect(($this->run)(['connection' => 'down'])[0])->toBe(0)
         ->and(adolibarrRecord('2', $down->id)->reviewCode)->toBeNull();
+});
+
+it('keeps the live and the test environment of one account apart', function () {
+    $live = ($this->connect)('acme');
+    $test = ($this->connect)('acme', 'active', 'test');
+    $test->dolibarr->cancelled = true;
+
+    [$code, $output] = ($this->run)(['connection' => 'acme']);
+
+    expect($code)->toBe(0)
+        ->and($output)->toContain('acme live: 1 checked')
+        ->and($output)->toContain('acme test: 1 checked')
+        ->and(adolibarrRecord('2', $live->id)->reviewCode)->toBeNull()
+        ->and(adolibarrRecord('2', $test->id, 'test')->reviewCode)->toBe(Reconciliation::EXTERNAL_CHANGE)
+        ->and(adolibarrRecord('2', $test->id))->toBeNull();
+
+    // A connection asked for in the other environment is not read.
+    $requests = $test->dolibarr->requests;
+    $source = $this->app->make(ReconciliationSources::class)->get('dolibarr');
+    expect(fn () => $source->readExternal(new EntityIdentity('dolibarr', 'live', OrderExporter::ENTITY, '2', $test->id)))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => $source->scan(new ScanRequest('dolibarr', 'live', OrderExporter::ENTITY, $test->id)))->toThrow(InvalidArgumentException::class)
+        ->and($test->dolibarr->requests)->toBe($requests);
 });
 
 it('reads one order on request and says what came of it', function () {
@@ -200,7 +224,7 @@ it('gives aFina one source for Dolibarr, which reads no order of a connection th
     $acme->dolibarr->cancelled = true;
     ($this->run)();
     $requests = $acme->dolibarr->requests;
-    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'disabled', ['base_url' => 'https://acme.example.test'],
+    $this->app->make(ConnectionRepository::class)->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'disabled', ['base_url' => 'https://acme-live.example.test'],
         expectedRevision: $this->app->make(ConnectionRepository::class)->get($acme->id)->configRevision()));
     $reviews = $this->app->make(ReconciliationReviews::class);
     $acme->dolibarr->cancelled = false;

@@ -438,6 +438,20 @@ it('does not cancel an order that was changed in Dolibarr', function (Closure $c
     'a local tax, which only the agreed pair shows' => [fn ($t) => ($t->edit)([], ['localtax1_tx' => '5.2']), 'ORDER_CHANGED_IN_DOLIBARR'],
 ]);
 
+it('closes a refused cancellation once the order was cancelled in Dolibarr and the delivery is sent again', function () {
+    ($this->export)();
+    ($this->edit)([], ['localtax1_tx' => '5.2']);
+    adolibarrCaught(fn () => ($this->cancel)());
+    $this->dolibarr->cancelled = true;
+
+    expect(($this->cancel)())->toMatchArray(['state' => 'cancelled', 'outcome' => 'already_cancelled'])->and($this->dolibarr->cancels)->toBe(0);
+
+    // The other difference still waits for a person, who accepts it.
+    ($this->poll)();
+    ($this->accept)();
+    expect(adolibarrRecord()->reviewCode)->toBeNull();
+});
+
 it('does not cancel an order a person decided to leave open', function () {
     ($this->export)();
     ($this->edit)([], ['localtax1_tx' => '5.2']);
@@ -510,12 +524,75 @@ it('sends one cancellation for two workers, and a poll meanwhile records no half
 
     expect(($this->cancel)()['outcome'])->toBe('cancelled')
         ->and($second)->toBeInstanceOf(RetryableIntegrationException::class)
-        ->and($second->getMessage())->toStartWith('OPERATION_UNKNOWN:')
+        ->and($second->getMessage())->toStartWith('ORDER_RECHECK_PENDING:')
         ->and($this->dolibarr->cancels)->toBe(1)
         ->and(($this->cancel)()['outcome'])->toBe('unchanged');
 
     ($this->poll)();
     expect(adolibarrRecord()->reviewCode)->toBeNull()->and(adolibarrRecord()->classification)->toBe(Classification::UNCHANGED);
+});
+
+/** The export is cancelled by a worker that dies around its PUT: what it left running in aFina stays. */
+function adolibarrKilledCancel(object $test, bool $sent): void
+{
+    $left = [];
+    $test->dolibarr->cancelled = false;
+    $inner = $test->dolibarr->intercept;
+    $test->dolibarr->intercept = function (string $route, $r) use ($test, $inner, $sent, &$left) {
+        if ($route !== 'PUT orders/2') {
+            return $inner($route, $r);
+        }
+
+        foreach (['afina_operations', ReconciliationQueries::RECORDS, ReconciliationQueries::LOG] as $table) {
+            $left[$table] = DB::table($table)->get()->map(static fn (object $row) => (array) $row)->all();
+        }
+
+        throw new ConnectionException('cURL error 7: killed');
+    };
+    adolibarrCaught(fn () => ($test->cancel)());
+
+    foreach ($left as $table => $rows) {
+        DB::table($table)->delete();
+        DB::table($table)->insert($rows);
+    }
+
+    $test->dolibarr->intercept = $inner;
+    $test->dolibarr->cancelled = $sent;
+    $test->dolibarr->cancels = $sent ? 1 : 0;
+}
+
+it('goes on after a worker that was killed before its cancellation reached Dolibarr', function (bool $changed) {
+    ($this->export)();
+    adolibarrKilledCancel($this, false);
+    expect(adolibarrRecord()->writing)->toBeTrue()
+        ->and(adolibarrCaught(fn () => ($this->cancel)())->getMessage())->toStartWith('ORDER_RECHECK_PENDING:')
+        ->and($this->dolibarr->cancels)->toBe(0);
+
+    $changed && ($this->edit)([], ['localtax1_tx' => '5.2']);
+    Carbon::setTestNow(Carbon::now()->addSeconds(Reconciliation::WRITE_SECONDS + 1));
+
+    if ($changed) {
+        expect(adolibarrCaught(fn () => ($this->cancel)())->getMessage())->toStartWith('ORDER_CHANGED_IN_DOLIBARR:')->and($this->dolibarr->cancels)->toBe(0);
+    } else {
+        expect(($this->cancel)()['outcome'])->toBe('cancelled')->and($this->dolibarr->cancels)->toBe(1);
+    }
+
+    expect(adolibarrRecord()->writing)->toBeFalse()
+        ->and($this->stack->orders->recheck('1001')->outcome)->not->toBe(ObserveResult::BUSY);
+})->with(['the order is as it was' => [false], 'the order was changed meanwhile' => [true]]);
+
+it('finds the cancellation of a worker that was killed after it', function () {
+    ($this->export)();
+    adolibarrKilledCancel($this, true);
+
+    expect(($this->cancel)()['outcome'])->toBe('already_cancelled');
+
+    Carbon::setTestNow(Carbon::now()->addSeconds(Reconciliation::WRITE_SECONDS + 1));
+    ($this->poll)();
+    expect(adolibarrRecord()->writing)->toBeFalse()
+        ->and(adolibarrRecord()->reviewCode)->toBeNull()
+        ->and(adolibarrRecord()->classification)->toBe(Classification::UNCHANGED)
+        ->and($this->dolibarr->cancels)->toBe(1);
 });
 
 it('proves a cancellation whose answer was lost instead of sending it again', function () {

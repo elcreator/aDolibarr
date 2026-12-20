@@ -165,7 +165,8 @@ difference, or one a person accepted in aFina before, stops the cancellation wit
 a person decides in aFina's Reviews tab and cancels the order in Dolibarr. The order is read once more right
 before the write. If it changed since the checks, or the answer lacks a field they need
 (`ORDER_RECHECK_PENDING`, `INVALID_RESPONSE`), nothing is written and the delivery is tried again. Two workers
-send one cancellation; one whose answer was lost is proven by reading the order, not sent again.
+send one cancellation; one whose answer was lost is proven by reading the order, not sent again. After a
+worker that was killed meanwhile, the next one waits up to 15 minutes and then compares the order anew.
 
 A cancellation that arrives while the export of the order has created the Dolibarr draft but not
 validated it yet does not fail: the export might still validate the draft and overwrite the

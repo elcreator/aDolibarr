@@ -109,10 +109,9 @@ final class OrderReconciliation
      *
      * @param array<string, mixed> $returned the order as just read; it has no shipments
      * @param string $key idempotency key of the write
-     * @return array{0: WriteTicket, 1: bool} the ticket, and whether this call opened it
      * @throws SyncFailure when a difference waits for a person, or the order was changed or read meanwhile
      */
-    public function beginCancel(ExternalReference $reference, array $returned, int $token, string $key): array
+    public function beginCancel(ExternalReference $reference, array $returned, int $token, string $key): WriteTicket
     {
         $identity = $this->identity($reference);
         $meta = (array) $reference->metadata;
@@ -124,15 +123,15 @@ final class OrderReconciliation
                 self::external($returned, $meta, false), $token);
 
             if ($seen->outcome === ObserveResult::BUSY) {
-                // Another worker's or a killed one's: the same key is given the same ticket, and the write itself runs once.
-                return [$this->reconciliation->beginWrite($identity, $seen->record->revision, $key), false];
+                // Another worker's, or a killed one's until its time is over. Nothing was compared, so this one writes nothing.
+                throw new SyncFailure('ORDER_RECHECK_PENDING', "Dolibarr order {$ref} is being cancelled by another worker, or was when that one stopped.", true);
             }
 
             // An accepted difference includes an order a person left open although the shop cancelled it.
             $asked = $seen->comparison?->fields['cancelled']->classification === Classification::LOCAL_ONLY;
 
             if ($seen->writable() && $asked) {
-                return [$this->reconciliation->beginWrite($identity, $seen->record->revision, $key), true];
+                return $this->reconciliation->beginWrite($identity, $seen->record->revision, $key);
             }
         } catch (ReconciliationException $e) {
             throw new SyncFailure('ORDER_RECHECK_PENDING', "Dolibarr order {$ref} was not cancelled yet: {$e->getMessage()}", true);

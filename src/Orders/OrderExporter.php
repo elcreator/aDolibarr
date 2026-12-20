@@ -233,12 +233,12 @@ final class OrderExporter
                 throw new SyncFailure('ORDER_CANCEL_STOCK', "Validating Dolibarr order {$ref} moved stock, which only Dolibarr's own Cancel returns; cancel it in Dolibarr.");
             }
 
-            [$ticket, $opened] = $compared?->beginCancel($binding, $remote, $token, $this->cancelKey($orderId)) ?? [null, false];
+            $ticket = $compared?->beginCancel($binding, $remote, $token, $this->cancelKey($orderId));
 
             try {
                 $remote = $this->markCancelled($orderId, $id, OrderFields::revision($remote));
             } catch (\Throwable $e) {
-                if ($opened) {
+                if ($ticket !== null) {
                     $compared->abandonCancel($ticket, 'The cancellation has no confirmed outcome.');
                 }
 
