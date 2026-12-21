@@ -81,6 +81,21 @@ return [
         'note_private_template' => "EVO order {reference} (#{id})\nPayment method: {payment_method}",
     ],
 
+    // Reads completed exports again to find what was changed in Dolibarr. Only GET requests; a difference opens a review in aFina.
+    'recheck' => [
+        // The scheduler runs adolibarr:recheck this often, 1 to 60 minutes; 0 leaves it out.
+        'interval_minutes' => 15,
+        // Bounds of one run per connection: pages of 50 changed orders, orders read by their id (up to three requests each),
+        // and seconds after which no further request starts.
+        'max_pages' => 20,
+        'max_reads' => 50,
+        'max_seconds' => 45,
+        // An order is read after so many days although Dolibarr listed no change of it; 0 never.
+        'stale_days' => 7,
+        // How far each list goes back before the last one. Covers the time zone of Dolibarr's database, so at least 13.
+        'overlap_hours' => 14,
+    ],
+
     'tax' => [
         // Shop prices include tax.
         'prices_include_tax' => true,

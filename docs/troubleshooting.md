@@ -38,3 +38,21 @@ Errors of one order stay plain retries that use up attempts, so they never stop 
 `UNMAPPED_*`, `INVALID_RESPONSE`, a `RATE_LIMITED` without `Retry-After` and a bare 500, which
 Dolibarr answers for one order it cannot store. Waiting for the shop (`AWAITING_PAYMENT_RECORD`) or
 for an export (`AWAITING_ORDER_EXPORT`) is a park, which uses up nothing.
+
+A cancellation that meets a changed or unclear Dolibarr order either waits for a person
+(`ORDER_CANCEL_BLOCKED`, `ORDER_CHANGED_IN_DOLIBARR`, which are permanent until the delivery is redelivered) or
+is retried (`ORDER_RECHECK_PENDING`). See [Cancelled and refunded orders](export.md#cancelled-and-refunded-orders).
+
+## Rechecks
+
+`adolibarr:recheck` prints one line per connection and fails when the list of changes cannot be read; the next
+run goes on from the same place. One connection that fails holds up no other.
+
+| It shows | What to do |
+| --- | --- |
+| nothing runs | the site needs its `schedule:run` cron line. `recheck.interval_minutes` must not be 0 |
+| `403` for the list | give the API user the right to read orders |
+| `stopped early (max_pages)` or `(cancelled)` in every run | raise `recheck.max_pages`, or `recheck.max_seconds` for `cancelled` ([bounds](configuration.md#recheck-keys)), or shorten the interval |
+| `stopped early (failing)` | several orders in a row could not be read; check Dolibarr and the rights of the API user |
+| many orders `RECONCILE_UNREADABLE` at once | the API user lost a right, or the connection points at another Dolibarr or entity. Put it right; the next readings close the reviews |
+| `RECONCILE_MISSING` | the order was deleted in Dolibarr. A new one is never created by itself: restore it, or accept it with a reason |

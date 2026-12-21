@@ -373,6 +373,29 @@ final readonly class LineBaseline
     }
 
     /**
+     * The lines of an answer in the words of a baseline, without their `ref_ext`; null is a field the answer does not
+     * show, also a product nothing proves.
+     *
+     * @param array<mixed> $lines `lines` of `GET /orders/{id}`
+     * @return list<array<string, ?string>>
+     */
+    public static function returned(array $lines): array
+    {
+        return array_map(static function (mixed $line): array {
+            $line = is_array($line) ? $line : [];
+            $row = self::found($line);
+            // Dolibarr may omit the label of a free-text line and show its text only as `desc`.
+            $text = $row['has_label'] || (is_scalar($line['desc'] ?? null) && trim((string) $line['desc']) !== '');
+
+            if (!str_starts_with((string) $row['product'], 'id:') && (!$row['has_id'] || !$text)) {
+                $row['product'] = null;
+            }
+
+            return array_diff_key($row, ['ref' => true, 'has_id' => true, 'has_label' => true]);
+        }, array_values($lines));
+    }
+
+    /**
      * The compared fields of a line, sent or returned; null is "not given", never a default.
      *
      * @param array<string, mixed> $line

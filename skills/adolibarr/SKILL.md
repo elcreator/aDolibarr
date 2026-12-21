@@ -73,6 +73,11 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
      Dolibarr, then step 5.
    - `exported` with `line_check.conflicts`: the order was changed in Dolibarr after
      the export. Tell the owner which lines and fields; a retry changes nothing.
+   - `exported` with `reconciliation.review`: aFina asks a person about the order
+     (`fields` that differ, `missing` when it was deleted, `failure` when it cannot be
+     read, which says nothing about the order). The owner repairs it in Dolibarr, then
+     `adolibarr.order.recheck` closes the review, or accepts the difference in aFina's
+     Reviews tab.
    - `not_seen`: no payment of the order reached aDolibarr: it is unpaid, or
      `afina.delivery.list` `{"order": "1001"}` shows why.
 2. **A missing mapping** (`UNMAPPED_*`, `mapping` set): `adolibarr.unmapped` lists
@@ -88,7 +93,7 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
    "reason": "..."}` sends the order's dead delivery again. It never creates a second
    Dolibarr order. A delivery that is still retrying runs on its own schedule.
 6. **Check: `adolibarr.order`** again after a minute.
-7. **Every change needs `reason`**: the owner's words, kept in the audit trail.
+7. **Every change needs `reason`** (a recheck needs none): the owner's words, kept in the audit trail.
 8. **Do not ask for secrets.** Never ask for the API key; never put one in a mapping
    or reason. Answers never contain customer names, e-mails or addresses.
 
@@ -127,6 +132,7 @@ default): map them in `product_sku` with that ref as key.
 | `adolibarr.order` | read | `order`*, `remote`, `connection` |
 | `adolibarr.mapping.save` | write | `domain`*, `key`*, `value`*, `json`, `expected_revision`, `reason`*, `connection` |
 | `adolibarr.export.retry` | write | `order`*, `reason`*, `connection` |
+| `adolibarr.order.recheck` | write (aFina only) | `order`*, `connection` |
 
 `*` required. `connection` is needed only when the site has several Dolibarr
 connections; the answer then lists them.
@@ -146,5 +152,8 @@ connections; the answer then lists them.
 | `afina.mapping_unchecked` on `mapping.save` | The check failed; nothing saved. `reason` `unavailable`: Dolibarr down; `permission_denied`: key or API user rights | Retry once Dolibarr is back, or the owner fixes the API user's rights |
 | `adolibarr.status` `export.cancel_on_refund.enabled` false | `off_reason` says why (setting off, or the minimisation policy lacks status fields) | The owner changes the setting or adds `/status`, `/payment_status`, `/local_id`, `/source` to the policy |
 | Delivery `DOLIBARR_ORDER_CANCELLED` | The Dolibarr order was cancelled in Dolibarr before the export validated it | The owner reopens it in Dolibarr, then step 5; or the delivery is ignored if it should stay cancelled |
-| Delivery `ORDER_CANCEL_BLOCKED` / `ORDER_CANCEL_STOCK` | The shop order was cancelled and refunded, but the Dolibarr order is invoiced, shipped or moved stock | The owner cancels or credits it in Dolibarr, then the delivery is closed |
+| Delivery `ORDER_CANCEL_BLOCKED` / `ORDER_CANCEL_STOCK` | The shop order was cancelled and refunded, but the Dolibarr order is invoiced, shipped, has another customer or other lines, or moved stock | The owner cancels or credits it in Dolibarr, then the delivery is closed |
+| Delivery `ORDER_CHANGED_IN_DOLIBARR` | The shop order was cancelled and refunded, but the Dolibarr order is not as it was exported | The owner decides in aFina's Reviews tab and cancels the order in Dolibarr, then step 5 |
+| Delivery `ORDER_RECHECK_PENDING` | The Dolibarr order changed or was being read while it was to be cancelled | Nothing; it is tried again |
+| `not_found` on `order.recheck` | The order has no completed export on this connection | `adolibarr.order` shows its state |
 | `afina.conflict` on `export.retry` | Nothing dead to retry | Read `delivery` in the answer; wait or fix first |

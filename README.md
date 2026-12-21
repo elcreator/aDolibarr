@@ -15,7 +15,9 @@ The export is idempotent (found again by `ref_ext`), keeps the shop's VAT and to
 - Gift cards (multi-purpose vouchers) exported as a liability at 0 % VAT, and a gift card payment
   mapped as a payment method, not a discount.
 - Cancelled and fully refunded shop orders cancel the exported Dolibarr order, while it is
-  validated, not invoiced and without shipments.
+  validated, not invoiced, without shipments and as it was exported.
+- Orders that are changed, reopened, cancelled or deleted in Dolibarr after their export are found on a
+  schedule and put before a person in aFina; nothing is overwritten.
 - Dolibarr outages pause the export without using up attempts; it resumes on its own once
   Dolibarr answers again.
 - Mappings checked against Dolibarr before saving, with the matching id suggested when a ref or
@@ -33,9 +35,8 @@ The export is idempotent (found again by `ref_ext`), keeps the shop's VAT and to
 - Dolibarr with the REST API enabled and an API key of a dedicated API user
 - Optional: eMCP (`evolution-cms/emcp`) for the [MCP tools](docs/mcp.md)
 
-It needs aFina 0.1.0 or newer, which has the `OrderProviderInterface` binding and the read APIs for
-deliveries, pauses, references and payments. The composer requirement is still `@dev`, so composer does not
-enforce this yet. On an older aFina, aDolibarr registers no consumer and logs one error that says what is missing.
+It needs aFina 0.1.81 or newer, which composer requires. If an older aFina is still in place, aDolibarr registers
+no consumer and logs one error that says what is missing.
 "Test connection" fails with `AFINA_TOO_OLD`, and `adolibarr.status` shows the same under `kernel`.
 
 ## Install
@@ -66,12 +67,29 @@ Public defaults live in `config/aDolibarr.php`; override them in
    order with the shop's order number as "Ref. customer". If it does not, aFina's deliveries list
    shows the error code and the remedy ([Retries and outages](docs/troubleshooting.md)).
 
+## Upgrade
+
+This version needs aFina 0.1.81 or newer, for its reconciliation of exported records. Update aFina first and run
+its migrations, then update aDolibarr:
+
+```sh
+cd core
+composer update elcreator/afina elcreator/adolibarr
+php artisan migrate
+```
+
+aDolibarr has no migrations of its own. It adds the command `adolibarr:recheck` to the scheduler, so the site's
+`schedule:run` cron line has to be in place. The first runs read the orders exported so far, 50 in each run, and
+open a review in aFina for every one that was changed in Dolibarr since
+([Completed exports](docs/export.md#completed-exports)). Cancelling an exported order now also stops when the
+order was changed in Dolibarr. Set `recheck.interval_minutes` to `0` first if you want to start the checks later.
+
 ## Documentation
 
 - [Configuration](docs/configuration.md): the connection and its settings, the minimisation
   policy, the currency and mapping values, and a [reference of every option](docs/configuration.md#reference).
 - [Order export](docs/export.md): order lines, taxes, gift cards, paid orders only, cancelled and
-  refunded orders.
+  refunded orders, and how completed exports are checked.
 - [Retries and outages](docs/troubleshooting.md): refused writes, Dolibarr outages and timeouts.
 - [MCP tools](docs/mcp.md): the `adolibarr.*` tools for AI agents.
 - [Videos](docs/videos.md): the export on a real shop.
@@ -83,7 +101,7 @@ More clips of aDolibarr on the [evo-shop-demo](https://github.com/elcreator/evo-
 ## Turning the package off
 
 Set `enabled` to `false` (environment `ADOLIBARR_ENABLED=false`) to switch the package off. It then
-registers no connector, no order consumers and no MCP tools. Migrations, the published config and
+registers no connector, no order consumers, no command and no MCP tools. Migrations, the published config and
 translations stay. The package stores no personal data of its own, so there are no erasure or export
 listeners to keep.
 

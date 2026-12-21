@@ -73,7 +73,7 @@ it('registers no consumer on an aFina without the kernel APIs and logs one error
 
     expect($registry->handledConsumers())->toBe([])
         ->and($log->errors)->toHaveCount(1)
-        ->and($log->errors[0])->toContain('K37')->toContain('K39')->toContain('ConnectionRepository::installedBeforeK39()')
+        ->and($log->errors[0])->toContain('aFina 0.1.81')->toContain('ConnectionRepository::installedBeforeK39()')
         ->and($log->errors[0])->toContain('not registered');
 });
 

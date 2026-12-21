@@ -15,7 +15,7 @@ final class ToolProvider implements Contract
 {
     public const TOOLS = [
         Tools\StatusTool::class, Tools\UnmappedTool::class, Tools\LookupTool::class, Tools\OrderTool::class,
-        Tools\MappingSaveTool::class, Tools\ExportRetryTool::class,
+        Tools\MappingSaveTool::class, Tools\ExportRetryTool::class, Tools\OrderRecheckTool::class,
     ];
 
     public function server(): string

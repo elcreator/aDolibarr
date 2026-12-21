@@ -30,7 +30,7 @@ use Illuminate\Support\Facades\DB;
 use Laravel\Mcp\Server\Attributes\Name;
 
 const ADOLIBARR_MCP_READS = ['status', 'unmapped', 'lookup', 'order'];
-const ADOLIBARR_MCP_WRITES = ['mappingSave', 'exportRetry'];
+const ADOLIBARR_MCP_WRITES = ['mappingSave', 'exportRetry', 'orderRecheck'];
 
 function adolibarrMcpError(string $operation, array $args = []): AdminFailure
 {
@@ -498,7 +498,7 @@ it('loads no MCP class on a site without eMCP', function () {
 });
 
 it('names every tool adolibarr.*, gates it by the aFina permission and marks the writes', function () {
-    $writes = ['MappingSaveTool', 'ExportRetryTool'];
+    $writes = ['MappingSaveTool', 'ExportRetryTool', 'OrderRecheckTool'];
     $names = [];
 
     foreach (ToolProvider::TOOLS as $class) {
@@ -516,7 +516,7 @@ it('names every tool adolibarr.*, gates it by the aFina permission and marks the
 
         match ($short) {
             'MappingSaveTool' => expect($tool->annotations())->not->toHaveKey('destructiveHint'),
-            'ExportRetryTool' => expect($tool->annotations())->toBe(['destructiveHint' => false]),
+            'ExportRetryTool', 'OrderRecheckTool' => expect($tool->annotations())->toBe(['destructiveHint' => false]),
             default => expect($tool->annotations())->toBe(['readOnlyHint' => true], $short),
         };
 
@@ -526,7 +526,7 @@ it('names every tool adolibarr.*, gates it by the aFina permission and marks the
         }
     }
 
-    expect($names)->toBe(['adolibarr.status', 'adolibarr.unmapped', 'adolibarr.lookup', 'adolibarr.order', 'adolibarr.mapping.save', 'adolibarr.export.retry'])
+    expect($names)->toBe(['adolibarr.status', 'adolibarr.unmapped', 'adolibarr.lookup', 'adolibarr.order', 'adolibarr.mapping.save', 'adolibarr.export.retry', 'adolibarr.order.recheck'])
         ->and(Operations::revision())->toBe('adolibarr-' . aDolibarrServiceProvider::VERSION);
 });
 

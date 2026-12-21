@@ -357,3 +357,29 @@ it('stores no free-text label and shortens a long list of differences', function
         ->and($result->describe())->toContain(ADOLIBARR_LINE_0 . ' is missing')
         ->and($five->describe())->toEndWith('; 2 more');
 });
+
+it('reads the text of a free-text line from desc when the answer omits its label', function (array $line, bool $known) {
+    $sent = LineBaseline::ofDraft([['desc' => 'Shipping', 'label' => 'Shipping', 'qty' => 1, 'subprice' => 4, 'tva_tx' => 20]])->toMetadata()['rows'][0]['product'];
+    $read = array_diff_key(adolibarrFixture('order-lines')['body'][2], ['label' => 1, 'desc' => 1]);
+    $line = $line + $read;
+    [$row] = LineBaseline::returned([array_filter($line, static fn ($v, $k) => $k !== 'fk_product' || $v !== 'absent', ARRAY_FILTER_USE_BOTH)]);
+
+    expect($row['product'])->toBe($known ? $sent : null);
+})->with([
+    'null id, same desc' => [['fk_product' => null, 'desc' => 'Shipping'], true],
+    'zero id, same desc' => [['fk_product' => 0, 'desc' => 'Shipping'], true],
+    'string zero id, same desc' => [['fk_product' => '0', 'desc' => ' Shipping '], true],
+    'null id, label null, same desc' => [['fk_product' => null, 'label' => null, 'desc' => 'Shipping'], true],
+    'null id, same label, no desc' => [['fk_product' => null, 'label' => 'Shipping'], true],
+    'null id, no text' => [['fk_product' => null], false],
+    'null id, empty desc' => [['fk_product' => null, 'desc' => ''], false],
+    'null id, null desc' => [['fk_product' => null, 'desc' => null], false],
+    'empty id, same desc' => [['fk_product' => '', 'desc' => 'Shipping'], false],
+    'no id, same desc' => [['fk_product' => 'absent', 'desc' => 'Shipping'], false],
+]);
+
+it('keeps a linked product as it is whatever text the answer omits', function () {
+    $read = array_diff_key(adolibarrFixture('order-lines')['body'][0], ['label' => 1, 'desc' => 1]);
+
+    expect(LineBaseline::returned([$read])[0]['product'])->toBe('id:' . (int) $read['fk_product']);
+});

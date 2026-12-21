@@ -7,17 +7,19 @@ use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Reconciliation\Reconciliation;
+use Elcreator\aFina\Reconciliation\ReconciliationPoller;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Illuminate\Contracts\Container\Container;
 
 /**
- * Whether the installed aFina has the kernel APIs aDolibarr calls. Composer cannot tell yet (`elcreator/afina: @dev`,
- * no release tags), so an older aFina is found here and said so, instead of failing on the first missing call.
+ * Whether the installed aFina has the kernel APIs aDolibarr calls. Composer cannot tell for a checkout (`dev-main`), so
+ * an older aFina is found here and said so, instead of failing on the first missing call.
  */
 final class KernelSupport
 {
     /** The oldest aFina aDolibarr works with. */
-    public const MINIMUM = 'aFina with K37 (order source binding) and K39 (read APIs)';
+    public const MINIMUM = 'aFina 0.1.81 or later';
 
     /** Class, method (null: the class alone) and, optionally, a parameter the method must take. */
     public const REQUIRED = [
@@ -29,6 +31,8 @@ final class KernelSupport
         [PaymentQueries::class, 'forOrder'],
         [ExternalReferenceRepository::class, 'reverseMany'],
         [DeliveryOutcome::class, 'park', 'remedy'],
+        [Reconciliation::class, 'agree', 'imported'],
+        [ReconciliationPoller::class, 'recheck'],
     ];
 
     /** @param list<array{0: string, 1: ?string, 2?: string}> $required */

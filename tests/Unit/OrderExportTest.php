@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../reconciliation.php';
+
 use Carbon\Carbon;
 use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
@@ -11,6 +13,7 @@ use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
 use Elcreator\aDolibarr\Orders\OrderTotals;
+use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Sync\CustomerSync;
 use Elcreator\aDolibarr\Sync\ProductIdentity;
 use Elcreator\aDolibarr\Sync\SyncFailure;
@@ -82,6 +85,10 @@ final class AdolibarrFakeDolibarr
     public ?Closure $onStatus = null;
     public int $statusChecks = 0;
     public int $requests = 0;
+    /** @var list<string> every request, as `METHOD path` */
+    public array $routes = [];
+    /** @var (Closure(string, Request): mixed)|null answers a request first; null leaves it to the recorded answers */
+    public ?Closure $intercept = null;
     /** Cancellation (D11): the order's state in Dolibarr and the PUTs that cancel it. */
     public bool $cancelled = false;
     public bool $billed = false;
@@ -101,10 +108,15 @@ final class AdolibarrFakeDolibarr
         $path = substr((string) parse_url($r->url(), PHP_URL_PATH), strlen('/api/index.php/'));
         $route = $r->method() . ' ' . $path;
         $this->requests++;
+        $this->routes[] = $route;
         $this->statusChecks += $route === 'GET status' ? 1 : 0;
 
         if ($this->outage !== null) {
             return ($this->outage)($route);
+        }
+
+        if ($this->intercept !== null && ($answer = ($this->intercept)($route, $r)) !== null) {
+            return $answer;
         }
 
         return match (true) {
@@ -171,7 +183,7 @@ final class AdolibarrFakeDolibarr
     }
 
     /** The recorded order, as a draft until the fake has validated it. */
-    private function order(string $fixture): mixed
+    public function order(string $fixture): mixed
     {
         $body = adolibarrFixture($fixture)['body'];
         $patch = function (array $order): array {
@@ -329,7 +341,7 @@ function adolibarrView(IntegrationEvent $event, string $consumerId): Integration
 }
 
 /** Scope, mappings, runner and the subscriber wired as for one live connection. */
-function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = [], ?OperationRunner $runner = null): object
+function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = [], ?OperationRunner $runner = null, bool $reconcile = false): object
 {
     $scope = new SyncScope(ADOLIBARR_OCONN);
     $settings = OrderExportSettings::fromConfig($config);
@@ -349,7 +361,8 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
     $products = new ProductIdentity($client, $references, $mappings, $shop, $scope);
     $details = new AdolibarrFakeDetails();
     $builder = new OrderLineBuilder($products, $mappings, $scope, $settings, $details);
-    $exporter = new OrderExporter($client, $shop, new CustomerSync($client, $references, $runner, $scope, 'test-hmac-key'), $builder, $references, $runner, $scope, $settings);
+    $orders = $reconcile ? adolibarrReconciliation(new OrderAccess($scope, $settings, static fn () => $client, static fn () => $shop)) : null;
+    $exporter = new OrderExporter($client, $shop, new CustomerSync($client, $references, $runner, $scope, 'test-hmac-key'), $builder, $references, $runner, $scope, $settings, $orders);
 
     return (object) [
         'subscriber' => new ADolibarrSubscriber($exporter, $scope, $settings, new Liveness(fn () => adolibarrClient($dolibarr->http, ['read_retries' => 0]), (int) ($config['health']['liveness_ttl'] ?? 0))),
@@ -358,6 +371,7 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
         'shop' => $shop,
         'scope' => $scope,
         'details' => $details,
+        'orders' => $orders,
     ];
 }
 
@@ -1963,7 +1977,7 @@ it('turns cancellation off instead of failing deliveries under an operator polic
 it('has an operator message for every cancellation failure code', function () {
     $lang = require adolibarrPath('lang/en/global.php');
 
-    foreach (['ORDER_CANCEL_BLOCKED', 'ORDER_CANCEL_STOCK', 'ORDER_CANCEL_FAILED'] as $code) {
+    foreach (['ORDER_CANCEL_BLOCKED', 'ORDER_CANCEL_STOCK', 'ORDER_CANCEL_FAILED', 'ORDER_CHANGED_IN_DOLIBARR', 'ORDER_RECHECK_PENDING'] as $code) {
         expect($lang)->toHaveKey(str_replace('aDolibarr::global.', '', (new SyncFailure($code, 'x'))->messageKey()));
     }
 });

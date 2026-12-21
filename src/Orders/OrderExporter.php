@@ -5,6 +5,8 @@ namespace Elcreator\aDolibarr\Orders;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
+use Elcreator\aDolibarr\Reconciliation\OrderFields;
+use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\CustomerSync;
 use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aDolibarr\Sync\SyncScope;
@@ -65,6 +67,7 @@ final class OrderExporter
         private OperationRunner $runner,
         private SyncScope $scope,
         private OrderExportSettings $settings,
+        private ?OrderReconciliation $reconciliation = null,
     ) {
     }
 
@@ -79,6 +82,9 @@ final class OrderExporter
         $binding = $this->references->find($local);
 
         if ($binding !== null && $this->done($binding)) {
+            // No request here: the next scheduled check reads the order.
+            $this->reconciliation?->later($binding);
+
             return $this->receipt($orderId, $binding, 'unchanged');
         }
 
@@ -105,6 +111,7 @@ final class OrderExporter
             $binding = $this->references->attach(new ReferenceBinding($local, (string) $created['id'], [
                 'ref_ext' => $draft->refExt(),
                 'socid' => $draft->socid(),
+                'commerce_source' => $order->source,
                 'state' => 'created',
                 'lines_hash' => $draft->linesHash(),
                 'lines' => $draft->lineBaseline()->toMetadata(),
@@ -147,6 +154,7 @@ final class OrderExporter
         $state = $this->settings->autoValidate ? 'validated' : 'created';
         $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => $state, 'ref' => (string) ($remote['ref'] ?? ''), 'verified' => true] + $meta));
         $unverified = $binding->metadata['unverified'] ?? [];
+        $this->reconciliation?->exported($binding, $remote);
 
         return $this->receipt($orderId, $binding, (bool) ($meta['adopted'] ?? false) ? 'adopted' : 'exported')
             + ($unverified === [] ? [] : ['unverified' => $unverified]);
@@ -155,7 +163,8 @@ final class OrderExporter
     /**
      * Cancels the Dolibarr order of a shop order that is cancelled and fully refunded. Only the
      * order this export created or adopted (its reference and `ref_ext`), and only while it is
-     * validated, not invoiced and not shipped; anything else is left to the operator with a code.
+     * validated, not invoiced, not shipped and still for the same thirdparty with the same lines;
+     * anything else is left to the operator with a code. What cannot be read is tried again, never taken as none.
      * While the export has a draft it has not finished validating, the receipt says `waiting`.
      *
      * @return array<string, mixed> receipt
@@ -185,9 +194,11 @@ final class OrderExporter
         }
 
         $id = (int) $binding->externalId;
+        $compared = OrderReconciliation::completed($binding) ? $this->reconciliation : null;
+        $token = $compared?->token($binding) ?? 0;
         $remote = $this->client->get("orders/{$id}")->data;
 
-        if (!is_array($remote) || !isset($remote['statut'])) {
+        if (!is_array($remote) || !is_numeric($remote['statut'] ?? null)) {
             throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} has an unexpected shape.", true);
         }
 
@@ -207,12 +218,14 @@ final class OrderExporter
 
             $blocked = match (true) {
                 $status !== 1 => 'is ' . (self::STATUSES[$status] ?? "in status {$status}"),
-                (int) ($remote['billed'] ?? 0) === 1 => 'is invoiced',
-                $this->hasShipments($id) => 'has shipments',
-                default => null,
+                !is_numeric($remote['billed'] ?? null) => throw new SyncFailure('INVALID_RESPONSE', "Dolibarr does not say whether order {$id} is invoiced.", true),
+                (int) $remote['billed'] === 1 => 'is invoiced',
+                default => $this->changed($id, $remote, $meta) ?? ($this->hasShipments($id) ? 'has shipments' : null),
             };
 
             if ($blocked !== null) {
+                $compared?->later($binding);
+
                 throw new SyncFailure('ORDER_CANCEL_BLOCKED', "Dolibarr order {$ref} {$blocked}, so it was not cancelled; cancel or credit it in Dolibarr.");
             }
 
@@ -220,12 +233,55 @@ final class OrderExporter
                 throw new SyncFailure('ORDER_CANCEL_STOCK', "Validating Dolibarr order {$ref} moved stock, which only Dolibarr's own Cancel returns; cancel it in Dolibarr.");
             }
 
-            $this->markCancelled($orderId, $id);
+            $ticket = $compared?->beginCancel($binding, $remote, $token, $this->cancelKey($orderId));
+
+            try {
+                $remote = $this->markCancelled($orderId, $id, OrderFields::revision($remote));
+            } catch (\Throwable $e) {
+                if ($ticket !== null) {
+                    $compared->abandonCancel($ticket, 'The cancellation has no confirmed outcome.');
+                }
+
+                throw $e;
+            }
         }
 
         $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => 'cancelled', 'ref' => $ref] + $meta));
+        isset($ticket) ? $compared->finishCancel($ticket, $binding, $remote) : $compared?->later($binding);
 
         return $this->receipt($orderId, $binding, $status === -1 ? 'already_cancelled' : 'cancelled');
+    }
+
+    private function cancelKey(string $orderId): string
+    {
+        return "adolibarr/{$this->scope->connectionId}/order/cancel/{$orderId}";
+    }
+
+    /**
+     * Why the order is no longer the one that was sent, or null.
+     *
+     * @param array<string, mixed> $remote
+     * @param array<string, mixed> $meta
+     * @throws SyncFailure when the answer does not show enough to tell
+     */
+    private function changed(int $id, array $remote, array $meta): ?string
+    {
+        if (!is_numeric($remote['socid'] ?? null) || !is_array($remote['lines'] ?? null)) {
+            throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} has an unexpected shape.", true);
+        }
+
+        $lines = LineBaseline::fromMetadata($meta)?->compare($remote['lines']);
+
+        if ((int) $remote['socid'] !== (int) ($meta['socid'] ?? 0)) {
+            return 'belongs to another thirdparty now';
+        }
+
+        if ($lines === null || $lines->hasConflicts()) {
+            return 'has other lines than the ones that were sent';
+        }
+
+        return $lines->unconfirmed === [] ? null
+            : throw new SyncFailure('INVALID_RESPONSE', "Dolibarr order {$id} does not show " . implode(', ', $lines->unconfirmed) . ' of its lines.', true);
     }
 
     private function hasShipments(int $id): bool
@@ -240,7 +296,8 @@ final class OrderExporter
             throw $e;
         }
 
-        return is_array($rows) && $rows !== [];
+        return is_array($rows) ? $rows !== []
+            : throw new SyncFailure('INVALID_RESPONSE', "The shipments of Dolibarr order {$id} have an unexpected shape.", true);
     }
 
     /** Whether Dolibarr takes stock out when an order is validated; an unset constant is answered 400. */
@@ -261,13 +318,17 @@ final class OrderExporter
      * Dolibarr's REST API has no cancel call (up to its develop branch), so the status is written
      * with `PUT orders/{id}` and read back. Unlike Commande::cancel() this runs no ORDER_CANCEL
      * trigger; stock is safe because an order whose validation moved stock is refused before.
+     *
+     * @param string $revision of the order that was checked; another one is not cancelled
+     * @return array<string, mixed> the order as read back
      */
-    private function markCancelled(string $orderId, int $id): void
+    private function markCancelled(string $orderId, int $id, string $revision): array
     {
         $failure = null;
         $outage = null;
+        $changed = false;
         $request = new OperationRequest(
-            idempotencyKey: "adolibarr/{$this->scope->connectionId}/order/cancel/{$orderId}",
+            idempotencyKey: $this->cancelKey($orderId),
             class: OperationClass::NORMAL_WRITE,
             body: ['statut' => -1],
             scope: self::SCOPE,
@@ -277,7 +338,20 @@ final class OrderExporter
             recovery: RecoveryStrategy::QUERY,
         );
 
-        $result = $this->run($request, function () use ($id, &$failure, &$outage): array {
+        $result = $this->run($request, function () use ($id, $revision, &$failure, &$outage, &$changed): array {
+            // The checks took several requests; Dolibarr has no conditional update, so the order is read once more.
+            try {
+                $changed = OrderFields::revision((array) $this->client->get("orders/{$id}")->data) !== $revision;
+            } catch (DolibarrException $e) {
+                $failure = $e;
+
+                throw new OperationNotSentException($e->getMessage(), 0, $e);
+            }
+
+            if ($changed) {
+                throw new OperationNotSentException('The order changed while it was checked.');
+            }
+
             try {
                 $this->client->request('PUT', "orders/{$id}", [], ['statut' => -1, 'status' => -1]);
             } catch (DolibarrException $e) {
@@ -287,23 +361,34 @@ final class OrderExporter
             return ['id' => $id];
         }, function () use ($id, &$outage): Recovery {
             try {
-                $status = (int) ($this->client->get("orders/{$id}")->data['statut'] ?? 0);
+                $status = OrderFields::status((array) $this->client->get("orders/{$id}")->data);
             } catch (\Throwable $e) {
                 $outage = self::outage($e) ?? $outage;
 
                 return Recovery::inconclusive($e->getMessage());
             }
 
-            return $status === -1 ? Recovery::found(['id' => $id]) : Recovery::absent();
+            return match ($status) {
+                null => Recovery::inconclusive('Dolibarr does not show the status of the order.'),
+                -1 => Recovery::found(['id' => $id]),
+                default => Recovery::absent(),
+            };
         });
+
+        if ($changed) {
+            throw new SyncFailure('ORDER_RECHECK_PENDING', "Dolibarr order {$id} changed while it was checked, so it was not cancelled yet.", true);
+        }
 
         $this->settle($result, $failure, $outage, 'The order cancellation');
 
-        $status = (int) ($this->client->get("orders/{$id}")->data['statut'] ?? 0);
+        $order = (array) $this->client->get("orders/{$id}")->data;
+        $status = OrderFields::status($order) ?? throw new SyncFailure('INVALID_RESPONSE', "Dolibarr does not show the status of order {$id}.", true);
 
         if ($status !== -1) {
             throw new SyncFailure('ORDER_CANCEL_FAILED', "Dolibarr order {$id} is still " . (self::STATUSES[$status] ?? "in status {$status}") . ' after the update; cancel it in Dolibarr.');
         }
+
+        return $order;
     }
 
     /**
@@ -368,15 +453,9 @@ final class OrderExporter
 
     private function done(ExternalReference $binding): bool
     {
-        $meta = (array) $binding->metadata;
-
-        // A cancelled order is final: a replayed capture must not validate it again.
-        if (($meta['state'] ?? '') === 'cancelled') {
-            return true;
-        }
-
-        return ($meta['verified'] ?? false) === true
-            && (($meta['state'] ?? '') === 'validated' || (!$this->settings->autoValidate && ($meta['state'] ?? '') === 'created'));
+        // A cancelled order is final, and so is a draft that was the whole export while auto_validate was off: a
+        // replayed capture validates neither.
+        return ($binding->metadata['state'] ?? '') === 'cancelled' || OrderReconciliation::completed($binding);
     }
 
     private function load(string $orderId): OrderSnapshot
@@ -528,7 +607,7 @@ final class OrderExporter
     {
         $remote = $this->client->get("orders/{$id}")->data;
 
-        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['socid'], $remote['lines']) || !is_array($remote['lines'])) {
+        if (!is_array($remote) || !isset($remote['ref_ext'], $remote['socid'], $remote['lines']) || !is_array($remote['lines']) || !is_numeric($remote['statut'] ?? null)) {
             throw new SyncFailure('INVALID_RESPONSE', "The read-back of Dolibarr order {$id} has an unexpected shape.", true);
         }
 

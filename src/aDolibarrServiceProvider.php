@@ -4,25 +4,28 @@ namespace Elcreator\aDolibarr;
 
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Connection\Liveness;
+use Elcreator\aDolibarr\Console\RecheckCommand;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
-use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Reconciliation\OrderAccess;
+use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
+use Elcreator\aDolibarr\Reconciliation\OrderReconciliationSource;
 use Elcreator\aDolibarr\Sync\CustomerSync;
 use Elcreator\aDolibarr\Sync\ProductIdentity;
-use Elcreator\aDolibarr\Sync\SyncFailure;
-use Elcreator\aDolibarr\Sync\SyncScope;
-use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connectors\ConnectorRegistry;
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Reconciliation\ReconciliationQueries;
+use Elcreator\aFina\Reconciliation\ReconciliationSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
@@ -40,12 +43,6 @@ class aDolibarrServiceProvider extends ServiceProvider
      */
     public const MODULE_ICON = 'tabler-building-factory-2';
     public const MODULE_ICON_FALLBACK = 'fa fa-industry';
-
-    /**
-     * aFina's sCommerce adapter, the order source of an aFina from before it bound OrderProviderInterface (K37).
-     * This fallback goes once composer requires an aFina release with that binding.
-     */
-    private const SCOMMERCE_ADAPTER = 'Elcreator\aFina\SCommerce\SCommerceAdapter';
 
     /** Translation namespace, and the config key under `cms.settings`. */
     public const NAME = 'aDolibarr';
@@ -95,6 +92,21 @@ class aDolibarrServiceProvider extends ServiceProvider
         } else {
             $this->app->afterResolving(SubscriptionRegistry::class, $subscribe);
         }
+
+        // How aFina reads the exported orders again, also for its Reviews tab.
+        $compare = static function (ReconciliationSources $sources, Container $app): void {
+            if ($sources->get(DolibarrConnector::ID) === null) {
+                $config = (array) $app['config']->get('cms.settings.' . self::NAME);
+                $sources->add(new OrderReconciliationSource(static fn (string $id) => OrderAccess::of($id, $app, $config), $app->make(ExternalReferenceRepository::class),
+                    $app->make(ReconciliationQueries::class), max(1, (int) ($config['recheck']['overlap_hours'] ?? 14))));
+            }
+        };
+
+        if ($this->app->resolved(ReconciliationSources::class)) {
+            $compare($this->app->make(ReconciliationSources::class), $this->app);
+        } else {
+            $this->app->afterResolving(ReconciliationSources::class, $compare);
+        }
     }
 
     /** One order-export subscriber per active Dolibarr connection; a site without any changes nothing. */
@@ -116,7 +128,7 @@ class aDolibarrServiceProvider extends ServiceProvider
 
             $connections = array_filter(
                 $app->make(ConnectionRepository::class)->list(DolibarrConnector::ID),
-                static fn (Connection $c) => in_array($c->status(), ['active', 'degraded'], true),
+                static fn (Connection $c) => in_array($c->status(), OrderAccess::ACTIVE, true),
             );
 
             foreach ($connections as $connection) {
@@ -145,23 +157,12 @@ class aDolibarrServiceProvider extends ServiceProvider
     private function subscriber(Connection $connection, Container $app): ADolibarrSubscriber
     {
         $config = (array) $app['config']->get('cms.settings.' . self::NAME);
-        $scope = SyncScope::forConnection($connection, $config);
-        $settings = OrderExportSettings::forConnection($config, $connection->config());
+        $access = OrderAccess::forConnection($connection, $app, $config);
+        [$scope, $settings] = [$access->scope, $access->settings];
 
-        $exporter = static function () use ($app, $connection, $config, $scope, $settings): OrderExporter {
-            // The bound interface wins; an older aFina binds only the concrete adapter, and only with sCommerce.
-            $shopId = match (true) {
-                $app->bound(OrderProviderInterface::class) => OrderProviderInterface::class,
-                $app->bound(self::SCOMMERCE_ADAPTER) => self::SCOMMERCE_ADAPTER,
-                default => null,
-            };
-
-            if ($shopId === null) {
-                throw new SyncFailure('ORDER_SOURCE_MISSING', 'No order source is available. Install or enable an order source such as sCommerce, then redeliver.');
-            }
-
+        $exporter = static function () use ($app, $connection, $config, $access, $scope, $settings): OrderExporter {
+            $shop = $access->shop();
             $client = $app->make(DolibarrConnector::class)->client($connection);
-            $shop = $app->make($shopId);
             $products = $app->bound(ProductProviderInterface::class) ? $app->make(ProductProviderInterface::class) : $shop;
             $references = $app->make(ExternalReferenceRepository::class);
             $mappings = $app->make(MappingRepository::class);
@@ -171,7 +172,7 @@ class aDolibarrServiceProvider extends ServiceProvider
             $details = $app->bound(OrderDetailsReader::class) ? $app->make(OrderDetailsReader::class) : null;
             $builder = new OrderLineBuilder(new ProductIdentity($client, $references, $mappings, $products, $scope), $mappings, $scope, $settings, $details);
 
-            return new OrderExporter($client, $shop, $customers, $builder, $references, $runner, $scope, $settings);
+            return new OrderExporter($client, $shop, $customers, $builder, $references, $runner, $scope, $settings, OrderReconciliation::make($app, $access));
         };
 
         $health = (array) ($config['health'] ?? []);
@@ -194,6 +195,13 @@ class aDolibarrServiceProvider extends ServiceProvider
 
         if (!$this->enabled()) {
             return;
+        }
+
+        $this->commands([RecheckCommand::class]);
+        $minutes = (int) $this->app['config']->get('cms.settings.' . self::NAME . '.recheck.interval_minutes', 15);
+
+        if ($minutes > 0 && class_exists(Schedules::class)) {
+            Schedules::every($this->app, RecheckCommand::NAME, $minutes);
         }
 
         $this->registerMcpTools();
