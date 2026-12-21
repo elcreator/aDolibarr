@@ -247,7 +247,9 @@ Accepting changes nothing in Dolibarr or in the shop.
 The first runs take in the exports that completed under an older aDolibarr, a part in each run, as they were
 when their export was verified, and then read them. An order that was changed since opens a review. Exports by
 aDolibarr up to 0.1.10 kept only a hash of their lines: the review then says that the lines differ, not which
-ones, and a VAT code is compared only with Dolibarr's earlier answers.
+ones, and a VAT code is compared only with Dolibarr's earlier answers. The range of Dolibarr ids is taken from the
+receipts of the exports' deliveries and from the highest order Dolibarr lists, so an order deleted in Dolibarr is still
+found; an export whose delivery aFina has already pruned is found only up to 500 ids above the highest order left.
 
 ### What is not covered
 

@@ -4,10 +4,13 @@ namespace Elcreator\aDolibarr\Reconciliation;
 
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
+use Elcreator\aFina\Delivery\DeliveryFilter;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFina\Reconciliation\Classification;
 use Elcreator\aFina\Reconciliation\EntityIdentity;
@@ -42,6 +45,7 @@ final class OrderReconciliation
         private ReconciliationPoller $poller,
         private ExternalReferenceRepository $references,
         private CheckpointRepository $checkpoints,
+        private DeliveryQueries $deliveries,
         private OrderAccess $access,
     ) {
     }
@@ -51,7 +55,7 @@ final class OrderReconciliation
     {
         return $app->bound(Reconciliation::class)
             ? new self($app->make(Reconciliation::class), $app->make(ReconciliationQueries::class), $app->make(ReconciliationPoller::class), $app->make(ExternalReferenceRepository::class),
-                $app->make(CheckpointRepository::class), $access)
+                $app->make(CheckpointRepository::class), $app->make(DeliveryQueries::class), $access)
             : null;
     }
 
@@ -258,7 +262,7 @@ final class OrderReconciliation
 
     /**
      * Takes in the exports from before aFina kept a pair, once per connection and a part in each run. aFina cannot list
-     * references but finds them by their ids in Dolibarr, so these are gone through up to the highest one.
+     * references but finds them by their ids in Dolibarr, so these are gone through up to the highest id an export ever had.
      *
      * @param (\Closure(): bool)|null $goOn
      */
@@ -272,8 +276,17 @@ final class OrderReconciliation
             return;
         }
 
+        if (!isset($cursor['to'])) {
+            $cursor = $this->bound($cursor, $goOn);
+            $this->checkpoints->locked($checkpoint, static fn () => $cursor);
+
+            if (!isset($cursor['to'])) {
+                return;
+            }
+        }
+
         $at = (int) ($cursor['id'] ?? 0);
-        $to = (int) ($cursor['to'] ?? $this->highestId() + self::CHUNK);
+        $to = (int) $cursor['to'];
 
         for ($chunk = 0, $imported = 0; $chunk < self::CHUNKS && $imported < self::CHUNK && $at < $to; $chunk++) {
             $ids = array_map('strval', range($at + 1, $at + self::CHUNK));
@@ -295,6 +308,43 @@ final class OrderReconciliation
         $this->checkpoints->locked($checkpoint, static fn () => ['id' => $at, 'to' => $to, 'done' => $at >= $to]);
     }
 
+    /**
+     * Finds the highest Dolibarr id the exports of this connection ever had, also of an order deleted in Dolibarr since,
+     * which the list of orders does not show. aFina cannot list references, so the receipts of the exports' deliveries
+     * are read, a part in each run; the cursor keeps the place.
+     *
+     * @param array<string, mixed> $cursor
+     * @param (\Closure(): bool)|null $goOn
+     * @return array<string, mixed> the cursor with `to` once all deliveries were read
+     */
+    private function bound(array $cursor, ?\Closure $goOn): array
+    {
+        $filter = new DeliveryFilter(ADolibarrSubscriber::consumerId($this->access->scope->connectionId, $this->access->scope->environment));
+        $offset = (int) ($cursor['offset'] ?? 0);
+        $top = (int) ($cursor['top'] ?? 0);
+
+        for ($page = 0; $page < self::CHUNKS; $page++) {
+            if ($page > 0 && $goOn !== null && !$goOn()) {
+                return ['offset' => $offset, 'top' => $top];
+            }
+
+            $rows = $this->deliveries->list($filter, DeliveryQueries::MAX_LIMIT, $offset);
+
+            foreach ($rows as $row) {
+                $top = max($top, (int) ($row->receipt['dolibarr_order_id'] ?? 0));
+            }
+
+            $offset += count($rows);
+
+            if (count($rows) < DeliveryQueries::MAX_LIMIT) {
+                return ['id' => 0, 'to' => max($top, $this->highestId()) + self::CHUNK];
+            }
+        }
+
+        return ['offset' => $offset, 'top' => $top];
+    }
+
+    /** The highest order id Dolibarr lists, or 0 without orders. */
     private function highestId(): int
     {
         try {

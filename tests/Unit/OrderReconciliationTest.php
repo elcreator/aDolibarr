@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../reconciliation.php';
 
 use Carbon\Carbon;
+use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\DolibarrOrderDraft;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Reconciliation\OrderFields;
@@ -19,6 +20,7 @@ use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 // The fake Dolibarr, shop and stack are those of OrderExportTest.php: run both files together.
 
@@ -316,6 +318,35 @@ it('takes in exports from before, finds what was changed since, and looks for th
     'another line' => [fn ($t) => ($t->edit)([], ['qty' => '5']), Reconciliation::EXTERNAL_CHANGE],
     'deleted' => [fn ($t) => $t->list->deleted = true, Reconciliation::MISSING],
 ]);
+
+it('takes in an old export of an order deleted in Dolibarr, however far its id is above the others', function (int $others) {
+    ($this->export)();
+    ($this->old)();
+    $references = new ExternalReferenceRepository();
+    $meta = array_diff_key(($this->meta)(), ['commerce_source' => true]);
+    // Deleted in Dolibarr, so the highest order it lists is below this id by more than one chunk.
+    $references->attach(new ReferenceBinding($this->stack->scope->reference(OrderExporter::ENTITY, 'order', '1002'), '3000', $meta));
+    $this->stack->shop->orders['1002'] = $this->stack->shop->orders['1001'];
+    $consumer = ADolibarrSubscriber::consumerId($this->stack->scope->connectionId, $this->stack->scope->environment);
+    // Its delivery kept the Dolibarr id in the receipt; newer deliveries without one come first, and may fill a page.
+    foreach (range(0, $others) as $n) {
+        $event = (string) Str::uuid();
+        $last = $n === 0;
+        DB::table('afina_events')->insert(['event_id' => $event, 'event_type' => 'OrderUpdated', 'schema_version' => 1, 'source' => 'scommerce', 'source_entity_type' => 'order',
+            'source_entity_id' => '1002', 'occurred_at' => Carbon::now(), 'recorded_at' => Carbon::now(), 'correlation_id' => $event, 'payload' => '{}', 'stream_seq' => 900 + $n,
+            'aggregate_key' => 'scommerce/order/1002', 'aggregate_seq' => $n + 1, 'payload_hash' => 'sha256:' . str_repeat('0', 64), 'residency' => 'eu', 'canonical_bytes' => '{}',
+            'canonical_hash' => 'sha256:' . str_repeat('0', 64)]);
+        DB::table('afina_deliveries')->insert(['id' => (string) Str::uuid(), 'event_id' => $event, 'consumer_id' => $consumer, 'status' => 'succeeded',
+            'remote_receipt' => $last ? json_encode(['order_id' => '1002', 'dolibarr_order_id' => 3000]) : null, 'created_at' => Carbon::now(),
+            'updated_at' => Carbon::now()->addSeconds($n)]);
+    }
+    adolibarrForgetRecords();
+    $this->list->deleted = true;
+
+    ($this->poll)();
+
+    expect(adolibarrRecord('3000')?->local->entityId)->toBe('1002');
+})->with(['one page' => [0], 'two pages' => [500]]);
 
 it('compares an export that kept only a hash, and a person can close its review', function () {
     ($this->export)();
