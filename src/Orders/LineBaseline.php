@@ -382,9 +382,12 @@ final readonly class LineBaseline
     public static function returned(array $lines): array
     {
         return array_map(static function (mixed $line): array {
-            $row = self::found(is_array($line) ? $line : []);
+            $line = is_array($line) ? $line : [];
+            $row = self::found($line);
+            // Dolibarr may omit the label of a free-text line and show its text only as `desc`.
+            $text = $row['has_label'] || (is_scalar($line['desc'] ?? null) && trim((string) $line['desc']) !== '');
 
-            if (!str_starts_with((string) $row['product'], 'id:') && (!$row['has_id'] || !$row['has_label'])) {
+            if (!str_starts_with((string) $row['product'], 'id:') && (!$row['has_id'] || !$text)) {
                 $row['product'] = null;
             }
 
