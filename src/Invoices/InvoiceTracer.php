@@ -14,6 +14,7 @@ use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Review\ReviewException;
 use Illuminate\Contracts\Container\Container;
@@ -205,10 +206,10 @@ final class InvoiceTracer
         }
 
         if ($linked !== null) {
-            // The binding goes with the link, so that aFina's reverse lookup and money ledger no longer see the order on it.
+            // The binding is marked unlinked with the row (the kernel has no detach yet); a later link marks it linked again.
             DB::transaction(function () use ($connection, $environment, $orderId, $linked) {
                 foreach ($this->store->unlink($connection, $environment, $orderId, $linked) as $id) {
-                    $this->detach($this->binding($orderId, $id));
+                    $this->invalidate($this->binding($orderId, $id));
                 }
             });
         }
@@ -298,11 +299,15 @@ final class InvoiceTracer
         return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
     }
 
-    /** The kernel's repository has no detach yet: the one binding is deleted by its full local scope. */
-    private function detach(ReferenceQuery $q): void
+    private function invalidate(ReferenceQuery $binding): void
     {
-        DB::table('afina_external_refs')->where(['provider' => $q->provider, 'connection_id' => $q->connectionId, 'environment' => $q->environment,
-            'source' => $q->source, 'entity_type' => $q->entityType, 'local_type' => $q->localType, 'local_id' => $q->localId, 'role' => $q->role])->delete();
+        $reference = $this->references->find($binding);
+
+        try {
+            $reference === null || $this->references->attach(new ReferenceBinding($binding, $reference->externalId, ['link' => 'unlinked']));
+        } catch (ReferenceException) {
+            // An erased subject is not bound again; the unlinked row is enough.
+        }
     }
 
     /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */

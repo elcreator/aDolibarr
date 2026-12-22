@@ -646,31 +646,29 @@ it('opens an issuer review only for an active invoice, and closes it once the ac
     expect($tracer->trace('1001'))->review_code->toBe(InvoiceTracer::REVIEW_OTHER_ISSUER);
 });
 
-it('drops the binding of an invoice Dolibarr no longer links to the order, and keeps the others', function () {
+it('marks the binding of an invoice Dolibarr no longer links to the order unlinked, and keeps the others linked', function () {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10', '11']);
     $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
     $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
     $tracer = adolibarrTracer($this->dolibarr);
     $tracer->trace('1001');
-    $bound = fn (string $invoice) => array_map(static fn ($r) => $r->local->localId,
-        (new ExternalReferenceRepository())->reverse(new ExternalIdentity('dolibarr', 'invoice', $invoice, ADOLIBARR_INV_CONN, 'live')));
+    $link = fn (string $invoice) => (new ExternalReferenceRepository())->find($tracer->binding('1001', $invoice))?->metadata['link'];
 
-    expect($bound('10'))->toBe(['1001'])->and($bound('11'))->toBe(['1001']);
+    expect($link('10'))->toBe('linked')->and($link('11'))->toBe('linked');
 
     $this->dolibarr->order('2', ['11']);
     $tracer->trace('1001');
 
-    expect($bound('10'))->toBe([])
-        ->and($bound('11'))->toBe(['1001'])
-        ->and(DB::table(InvoiceStore::LINKS)->where('invoice_id', '10')->value('link'))->toBe('unlinked')
-        ->and((new ExternalReferenceRepository())->find($tracer->binding('1001', '11')))->not->toBeNull();
+    expect($link('10'))->toBe('unlinked')
+        ->and($link('11'))->toBe('linked')
+        ->and(DB::table(InvoiceStore::LINKS)->where('invoice_id', '10')->value('link'))->toBe('unlinked');
 
-    // Linked again later, it is bound again.
+    // Linked again later, it is linked again.
     $this->dolibarr->order('2', ['10', '11']);
     $tracer->trace('1001');
 
-    expect($bound('10'))->toBe(['1001']);
+    expect($link('10'))->toBe('linked');
 });
 
 it('makes the credit of an invoice unknown when a credit note has no status or one it does not know', function (array $status) {
