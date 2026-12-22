@@ -10,6 +10,7 @@ use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
  * Reads the invoices of an order from Dolibarr: only GET requests. Dolibarr 20.0 field names assumed and not yet
  * recorded against a live instance (unverified): `linkedObjectsIds.facture` on an order and `linkedObjectsIds.commande`
  * on an invoice, `remaintopay` on an invoice, and `ref`, `amount`, `date`, `type` in GET invoices/{id}/payments.
+ * Credit notes are listed after the last id read (`t.rowid` in sqlfilters, also unverified), so a run can go on there.
  */
 final class InvoiceReader
 {
@@ -64,34 +65,75 @@ final class InvoiceReader
         return (string) ($invoice['id'] ?? '') === $id ? $invoice : throw new DolibarrException('INVALID_RESPONSE', "Dolibarr answered GET invoices/{$id} with another object.");
     }
 
-    /** The invoice with its payments, credit notes and posting; a part that cannot be read is unknown. */
-    public function facts(array $invoice): InvoiceFacts
+    /**
+     * The invoice with its payments, credit notes and posting; a part that cannot be read is unknown.
+     *
+     * @param array<string, mixed> $progress what an earlier run read of this invoice, see InvoiceBudgetReached
+     * @throws InvoiceBudgetReached with what was read so far
+     */
+    public function facts(array $invoice, array $progress = []): InvoiceFacts
     {
         $id = (string) $invoice['id'];
 
-        return InvoiceFacts::read($invoice, $this->list(fn () => $this->get("invoices/{$id}/payments")), $this->list(fn () => $this->creditNotes($id)), $this->posting($invoice));
-    }
-
-    /** @return list<array<string, mixed>> */
-    private function creditNotes(string $id): array
-    {
-        $rows = [];
-        $pages = $this->client->paginate('invoices', ['sqlfilters' => Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and '
-            . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE)], 50);
-        $this->spend();
-
-        // Every full page of 50 makes the next request: counted and bounded like any other.
-        while ($pages->valid()) {
-            $rows[] = $pages->current();
-
-            if (count($rows) % 50 === 0) {
-                $this->spend();
+        try {
+            if (!array_key_exists('payments', $progress)) {
+                $progress['payments'] = $this->list(fn () => $this->get("invoices/{$id}/payments"));
             }
 
-            $pages->next();
+            $notes = $this->list(function () use ($id, &$progress) {
+                return $this->creditNotes($id, $progress);
+            });
+        } catch (InvoiceBudgetReached) {
+            throw new InvoiceBudgetReached($progress);
         }
 
-        return $rows;
+        return InvoiceFacts::read($invoice, $progress['payments'], $notes, $this->posting($invoice));
+    }
+
+    /**
+     * Lists by 50 after the last id read; `$progress` holds `after` and the `notes` so far, only the fields InvoiceFacts reads.
+     *
+     * @param array<string, mixed> $progress
+     * @return list<mixed>
+     */
+    private function creditNotes(string $id, array &$progress): array
+    {
+        $filter = Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and ' . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE);
+        $progress['notes'] ??= [];
+
+        while (true) {
+            $after = (string) ($progress['after'] ?? '');
+
+            try {
+                $rows = array_values($this->get('invoices', ['sqlfilters' => $filter . ($after === '' ? '' : ' and ' . Sqlfilter::criterion('t.rowid', '>', (int) $after)),
+                    'sortfield' => 't.rowid', 'sortorder' => 'ASC', 'limit' => 50, 'page' => 0]));
+            } catch (DolibarrException $e) {
+                if ($e->errorCode === 'NOT_FOUND') {
+                    break; // Dolibarr answers an empty list with 404
+                }
+
+                throw $e;
+            }
+
+            foreach ($rows as $row) {
+                $last = is_array($row) ? (string) ($row['id'] ?? '') : '';
+
+                if (!ctype_digit($last) || ($after !== '' && (int) $last <= (int) $after)) {
+                    throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr listed a credit note out of the order asked for.');
+                }
+
+                $progress['notes'][] = array_intersect_key($row, array_flip(['id', 'ref', 'status', 'statut', 'total_ttc', 'date']));
+                $after = $last;
+            }
+
+            $progress['after'] = $after;
+
+            if (count($rows) < 50) {
+                break;
+            }
+        }
+
+        return $progress['notes'];
     }
 
     /** @return list<array<string, mixed>>|null null when it could not be read or is no list */
@@ -135,10 +177,10 @@ final class InvoiceReader
     }
 
     /** @throws DolibarrException */
-    private function get(string $path): mixed
+    private function get(string $path, array $query = []): mixed
     {
         $this->spend();
-        $data = $this->client->get($path)->data;
+        $data = $this->client->get($path, $query)->data;
 
         if (!is_array($data)) {
             throw new DolibarrException('INVALID_RESPONSE', "Dolibarr answered GET {$path} with no object.");

@@ -34,6 +34,8 @@ final class AdolibarrFakeInvoices
     public array $payments = [];
     /** @var list<string> */
     public array $requests = [];
+    /** @var list<string> the credit-note id each list of credit notes starts after, '' for the first */
+    public array $after = [];
 
     public function http(): Factory
     {
@@ -59,7 +61,11 @@ final class AdolibarrFakeInvoices
             }
 
             if ($path === 'invoices' && preg_match("#t\\.fk_facture_source:=:(\\d+)#", (string) ($query['sqlfilters'] ?? ''), $m)) {
-                $notes = array_values(array_filter($this->invoices, static fn (array $i) => (string) ($i['fk_facture_source'] ?? '') === $m[1] && (int) $i['type'] === 2));
+                $after = preg_match("#t\\.rowid:>:(\\d+)#", (string) $query['sqlfilters'], $a) ? $a[1] : '';
+                $this->after[] = $after;
+                $notes = array_values(array_filter($this->invoices, static fn (array $i) => (string) ($i['fk_facture_source'] ?? '') === $m[1] && (int) $i['type'] === 2
+                    && (int) $i['id'] > (int) $after));
+                usort($notes, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
                 $page = array_slice($notes, (int) ($query['page'] ?? 0) * (int) ($query['limit'] ?? 100), (int) ($query['limit'] ?? 100));
 
@@ -522,6 +528,68 @@ it('keeps its request bound inside an order, counts every page of credit notes, 
 
     expect(DB::table(InvoiceStore::TRACES)->where('order_id', '1002')->value('state'))->toBe(InvoiceTracer::LINKED)
         ->and($tracer->view('1002')['invoices'][0]['credit'])->toMatchArray(['status' => 'full', 'credited_minor' => 12000]);
+});
+
+it('goes on inside the credit notes of one invoice when they take more than the bound of a run', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '200.00000000', ['2'], '100.00000000');
+    $this->dolibarr->payments['20'] = [['ref' => 'PAY-1', 'amount' => '50.00000000', 'date' => '2026-12-20', 'type' => 'VIR']];
+
+    for ($i = 0; $i < 150; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    $tracer = adolibarrTracer($this->dolibarr);
+    $runs = [];
+
+    // At the smallest bound, 4 requests: the order and the invoice each run, then what is left of the invoice.
+    for ($run = 0; $run < 3; $run++) {
+        $this->dolibarr->requests = [];
+        $tracer->poll(10, 4);
+        $runs[] = $this->dolibarr->requests;
+    }
+
+    expect($runs)->toBe([
+        ['orders/2', 'invoices/20', 'invoices/20/payments', 'invoices'],
+        ['orders/2', 'invoices/20', 'invoices', 'invoices'],
+        ['orders/2', 'invoices/20', 'invoices'],
+    ])
+        ->and($this->dolibarr->after)->toBe(['', '549', '599', '649'])
+        ->and(DB::table(InvoiceStore::TRACES)->first())->state->toBe(InvoiceTracer::LINKED)->resume_invoice_id->toBeNull()->resume_progress->toBeNull()
+        ->and($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'partial', 'credited_minor' => 15000])
+        ->and($tracer->view('1001')['invoices'][0]['payment'])->toMatchArray(['paid_minor' => 5000]);
+});
+
+it('keeps what a run read of an invoice only for that invoice', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '200.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 60; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->poll(10, 4);
+    $kept = DB::table(InvoiceStore::TRACES)->value('resume_progress');
+
+    // A run that stops before the credit notes keeps what the last one read.
+    $tracer->poll(10, 1);
+    expect(DB::table(InvoiceStore::TRACES)->value('resume_progress'))->toBe($kept)
+        ->and(json_decode((string) $kept, true))->toMatchArray(['invoice' => '20', 'after' => '549'])
+        ->and(json_decode((string) $kept, true)['notes'])->toHaveCount(50);
+
+    // Dolibarr now links another invoice first: what was read of invoice 20 is not used for it.
+    $this->dolibarr->order('2', ['19', '20']);
+    $this->dolibarr->invoice('19', '100.00000000', ['2'], '100.00000000');
+    DB::table(InvoiceStore::TRACES)->update(['resume_invoice_id' => '19']);
+    $tracer->poll(10, 100);
+
+    expect($tracer->view('1001')['invoices'])->toHaveCount(2)
+        ->and(collect($tracer->view('1001')['invoices'])->firstWhere('id', '19')['credit'])->toMatchArray(['status' => 'none', 'credited_minor' => 0])
+        ->and(collect($tracer->view('1001')['invoices'])->firstWhere('id', '20')['credit'])->toMatchArray(['credited_minor' => 6000])
+        ->and(DB::table(InvoiceStore::TRACES)->value('resume_progress'))->toBeNull();
 });
 
 it('stops inside an order when the time is up', function () {

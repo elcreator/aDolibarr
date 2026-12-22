@@ -167,14 +167,21 @@ final class InvoiceTracer
         $cursor = array_search((string) ($previous?->resume_invoice_id ?? ''), $ids, true);
         $stored = array_map(static fn (object $row) => (string) $row->invoice_id, $known);
         $todo = $cursor === false ? $ids : array_merge(array_slice($ids, $cursor), array_filter(array_slice($ids, 0, $cursor), fn (string $id) => !in_array($id, $stored, true)));
+        $resumed = json_decode((string) ($previous?->resume_progress ?? ''), true);
 
         foreach ($todo as $id) {
+            // What a run read of an invoice before its bound: only that invoice goes on from it.
+            $progress = is_array($resumed) && ($resumed['invoice'] ?? null) === $id ? $resumed : ['invoice' => $id];
+
             try {
                 $invoice = $this->reader->invoice($id);
-                $facts = $invoice === null || (int) ($invoice['type'] ?? 0) === InvoiceFacts::TYPE_CREDIT_NOTE ? null : $this->reader->facts($invoice);
-            } catch (InvoiceBudgetReached) {
-                // The invoice is read whole at the next run, which starts here.
-                return $this->store->saveTrace($connection, $environment, $orderId, $base + ['resume_invoice_id' => $id, 'next_check_at' => Carbon::now()]);
+                $facts = $invoice === null || (int) ($invoice['type'] ?? 0) === InvoiceFacts::TYPE_CREDIT_NOTE ? null : $this->reader->facts($invoice, $progress);
+            } catch (InvoiceBudgetReached $e) {
+                // The next run starts at this invoice and goes on from what was read of it.
+                $progress = $e->progress === [] ? $progress : $e->progress;
+
+                return $this->store->saveTrace($connection, $environment, $orderId, $base + ['resume_invoice_id' => $id,
+                    'resume_progress' => count($progress) > 1 ? json_encode($progress) : null, 'next_check_at' => Carbon::now()]);
             } catch (DolibarrException $e) {
                 // The invoices read so far are kept; the order is read again at its next check.
                 $this->store->saveTrace($connection, $environment, $orderId, $base + ['next_check_at' => $this->next(false)]);
@@ -219,7 +226,7 @@ final class InvoiceTracer
         };
 
         return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state)
-            + ['state' => $state, 'resume_invoice_id' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled)]);
+            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled)]);
     }
 
     /**
