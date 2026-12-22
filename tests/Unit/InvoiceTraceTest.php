@@ -19,8 +19,9 @@ use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 
-// Hand-written answers: Dolibarr cannot be made to refuse a filter, to fail on demand or to serve a ledger reader's own requests, so the fake stays
-// for those cases and for bounds. The shapes Dolibarr 20.0 gives are in InvoiceRecordedTest.php (recorded fixtures).
+// Hand-written answers in the shape Dolibarr 20.0 is assumed to give: the ordinary cases here have not been replaced by recordings yet
+// (tests/Unit/InvoiceRecordedTest.php replays the recorded ones once tests/record-fixtures.php has run). Refusals, failures, bounds and a ledger
+// reader's own requests stay hand-written, since Dolibarr cannot be made to give them.
 
 /** A Dolibarr that serves orders, invoices, payments and credit notes from arrays, and counts every request. */
 final class AdolibarrFakeInvoices
@@ -41,6 +42,8 @@ final class AdolibarrFakeInvoices
     public ?int $refuseSort = null;
     /** @var int|null the same for every credit-note list */
     public ?int $refuseList = null;
+    /** @var bool a list always answers with its first page */
+    public bool $ignorePage = false;
     /** @var list<string> the sqlfilters and page of every credit-note list asked for */
     public array $lists = [];
 
@@ -81,7 +84,7 @@ final class AdolibarrFakeInvoices
                     && (int) $i['id'] > (int) $after));
                 usort($notes, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
-                $page = array_slice($notes, (int) ($query['page'] ?? 0) * (int) ($query['limit'] ?? 100), (int) ($query['limit'] ?? 100));
+                $page = array_slice($notes, ($this->ignorePage ? 0 : (int) ($query['page'] ?? 0)) * (int) ($query['limit'] ?? 100), (int) ($query['limit'] ?? 100));
 
                 return $page === [] && (int) ($query['page'] ?? 0) === 0 ? $missing : $json($page);
             }
@@ -825,4 +828,20 @@ it('stops a run at the bound even when the ledger reader catches the exception t
     // Never a posting status taken from a reader that was cut off.
     expect(count($this->dolibarr->requests))->toBe(10)
         ->and(DB::table(InvoiceStore::LINKS)->count())->toBe(0);
+});
+
+it('ends the page-number list when a full page brings no credit note it has not read', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    [$this->dolibarr->refuseSort, $this->dolibarr->ignorePage] = [400, true];
+    adolibarrTracer($this->dolibarr)->trace('1001');
+
+    // Page 0, then page 1 which is page 0 again: two requests in that form, not an endless list.
+    expect(array_map(static fn (string $l) => substr($l, -2), $this->dolibarr->lists))->toBe(['|0', '|0', '|1']);
 });

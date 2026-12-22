@@ -34,5 +34,5 @@ services:
       DOLI_ADMIN_PASSWORD: demo-admin-password
       DOLI_COMPANY_NAME: Demo Company
       DOLI_COMPANY_COUNTRYCODE: SK
-      DOLI_ENABLE_MODULES: Api,Societe,Product,Stock,Commande,Expedition,Service,Facture,Banque
+      DOLI_ENABLE_MODULES: Api,Societe,Product,Stock,Commande,Expedition,Service,Facture
       PHP_INI_DATE_TIMEZONE: UTC

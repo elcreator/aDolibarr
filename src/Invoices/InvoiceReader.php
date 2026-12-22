@@ -106,6 +106,7 @@ final class InvoiceReader
     {
         $filter = Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and ' . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE);
         $progress['notes'] ??= [];
+        $previous = null;
         $known = array_flip(array_map(static fn ($note) => (string) $note['id'], $progress['notes']));
 
         while (true) {
@@ -155,9 +156,14 @@ final class InvoiceReader
                 $progress['after'] = $after;
             }
 
-            if (count($rows) < 50) {
+            // A Dolibarr that ignores the page number answers with the same page again.
+            $first = $rows === [] ? null : (string) ($rows[0]['id'] ?? '');
+
+            if (count($rows) < 50 || ($paged && $first === $previous)) {
                 break;
             }
+
+            $previous = $paged ? $first : null;
         }
 
         return $progress['notes'];

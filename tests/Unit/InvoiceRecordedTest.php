@@ -91,9 +91,9 @@ it('has the field names the reader reads in Dolibarr 20.0.4', function () {
     $note = adolibarrRecorded('invoice-credit-notes-first')['body'][0];
 
     expect($order)->toHaveKeys(['id', 'socid', 'billed', 'linkedObjectsIds'])
-        ->and($order['linkedObjectsIds']['facture'])->toContain((int) adolibarrRecordedId('invoice-partly-paid'))
+        ->and(array_map('strval', $order['linkedObjectsIds']['facture']))->toContain(adolibarrRecordedId('invoice-partly-paid'))
         ->and($invoice)->toHaveKeys(['id', 'ref', 'type', 'socid', 'status', 'total_ttc', 'remaintopay', 'date', 'multicurrency_code', 'linkedObjectsIds'])
-        ->and($invoice['linkedObjectsIds']['commande'])->toContain((int) adolibarrRecordedId('invoice-order-one-invoice'))
+        ->and(array_map('strval', $invoice['linkedObjectsIds']['commande']))->toContain(adolibarrRecordedId('invoice-order-one-invoice'))
         ->and($payment)->toHaveKeys(['ref', 'amount', 'date', 'type'])
         ->and($note)->toHaveKeys(['id', 'ref', 'status', 'total_ttc', 'date', 'type', 'fk_facture_source'])
         ->and((int) $note['type'])->toBe(2)

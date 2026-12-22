@@ -393,20 +393,12 @@ function demoInvoice(string $refExt, int $socid, float $net, array $orders, int 
     return $id;
 }
 
-$bank = findId('bankaccounts', "(t.ref:=:'DEMO-BANK')");
-
-if ($bank === null) {
-    $country = must(call('GET', 'setup/dictionary/countries', ['sqlfilters' => "(t.code:=:'SK')", 'limit' => 1]), 'country')[0]['id'] ?? 0;
-    $bank = (int) must(call('POST', 'bankaccounts', [], [
-        'ref' => 'DEMO-BANK', 'label' => 'Demo bank', 'type' => 1, 'courant' => 1, 'currency_code' => 'EUR', 'country_id' => (int) $country, 'date_solde' => time(), 'solde' => 0,
-    ]), 'bank account');
-}
-
-// `POST invoices/{id}/payments` pays what is left in full; a part goes through `paymentsdistributed`.
-$pay = function (int $invoice, float $amount, string $number) use ($bank): void {
+// `POST invoices/{id}/payments` pays what is left in full (20.0.4 source); a part goes through `paymentsdistributed`.
+// The stand has no bank module, where Dolibarr asks no account (`isModEnabled('bank')`), but the parameter must still be sent.
+$pay = function (int $invoice, float $amount, string $number): void {
     must(call('POST', 'invoices/paymentsdistributed', [], [
         'arrayofamounts' => [(string) $invoice => ['amount' => $amount, 'multicurrency_amount' => '']],
-        'datepaye' => time(), 'paymentid' => 6, 'closepaidinvoices' => 'no', 'accountid' => $bank, 'num_payment' => $number, 'comment' => 'Demo payment',
+        'datepaye' => time(), 'paymentid' => 6, 'closepaidinvoices' => 'no', 'accountid' => 1, 'num_payment' => $number, 'comment' => 'Demo payment',
     ]), "payment {$number}");
 };
 
