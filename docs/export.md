@@ -350,7 +350,7 @@ that starts like the one before it means Dolibarr ignores the page number, so th
 credit. If the page-number request fails too, the credit is unknown.
 
 The requests of a ledger reader the site bound (`PostingReader`) count against `invoices.max_reads` like the reader's
-own. Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
+own, each retry and each redirect hop as a request of its own. Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
 posting status is never taken from a reader that was cut off. The reader is not resumable, so a run that goes on after
 the payments and credit notes were read needs the order, the invoice and every request of the reader: keep
 `invoices.max_reads` at least 2 above the most requests the reader sends for one invoice, or no run ever completes it.
