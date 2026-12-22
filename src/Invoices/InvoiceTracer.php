@@ -95,23 +95,31 @@ final class InvoiceTracer
     {
         $done = 0;
         $orders = $this->store->due($this->scope->connectionId, $this->scope->environment, $maxOrders);
+        // The bounds hold inside an order too: an order with many invoices is read over several runs.
+        [$this->reader->limit, $this->reader->goOn] = [$this->reader->requests + $maxRequests, $goOn];
 
-        foreach ($orders as $orderId) {
-            if ($this->reader->requests >= $maxRequests || ($goOn !== null && !$goOn())) {
-                break;
+        try {
+            foreach ($orders as $orderId) {
+                if ($this->reader->requests >= $this->reader->limit || ($goOn !== null && !$goOn())) {
+                    break;
+                }
+
+                try {
+                    $this->trace($orderId);
+                } catch (InvoiceBudgetReached) {
+                    break;
+                } catch (DolibarrException) {
+                    // Says nothing about the invoices: the next run reads again.
+                } catch (\Throwable $e) {
+                    // Anything else, such as a binding aFina refuses: the order waits for its next check, never blocks the others.
+                    $this->store->saveTrace($this->scope->connectionId, $this->scope->environment, $orderId, ['next_check_at' => $this->next(false)]);
+                    function_exists('report') && report($e);
+                }
+
+                $done++;
             }
-
-            try {
-                $this->trace($orderId);
-            } catch (DolibarrException) {
-                // Says nothing about the invoices: the next run reads again.
-            } catch (\Throwable $e) {
-                // Anything else, such as a binding aFina refuses: the order waits for its next check, never blocks the others.
-                $this->store->saveTrace($this->scope->connectionId, $this->scope->environment, $orderId, ['next_check_at' => $this->next(false)]);
-                function_exists('report') && report($e);
-            }
-
-            $done++;
+        } finally {
+            [$this->reader->limit, $this->reader->goOn] = [null, null];
         }
 
         return $done;
@@ -148,18 +156,25 @@ final class InvoiceTracer
             throw $e;
         }
 
+        $previous = $this->store->trace($connection, $environment, $orderId);
         $known = $this->store->links($connection, $environment, $orderId);
         $manual = array_map(static fn (object $row) => (string) $row->invoice_id, array_filter($known, static fn (object $row) => $row->link === 'manual'));
         // Unknown when Dolibarr does not list the order's linked objects: the rows read before are kept as they are.
         $linked = $remote['invoices'];
         $ids = array_values(array_unique(array_merge($linked ?? array_map(static fn (object $row) => (string) $row->invoice_id,
             array_filter($known, static fn (object $row) => $row->link === 'linked')), $manual)));
-        $invoices = 0;
-        $settled = true;
+        // A run that ran out of its bounds went on from the invoice it left: the ones read since the cycle began are kept.
+        $cursor = array_search((string) ($previous?->resume_invoice_id ?? ''), $ids, true);
+        $stored = array_map(static fn (object $row) => (string) $row->invoice_id, $known);
+        $todo = $cursor === false ? $ids : array_merge(array_slice($ids, $cursor), array_filter(array_slice($ids, 0, $cursor), fn (string $id) => !in_array($id, $stored, true)));
 
-        foreach ($ids as $id) {
+        foreach ($todo as $id) {
             try {
                 $invoice = $this->reader->invoice($id);
+                $facts = $invoice === null || (int) ($invoice['type'] ?? 0) === InvoiceFacts::TYPE_CREDIT_NOTE ? null : $this->reader->facts($invoice);
+            } catch (InvoiceBudgetReached) {
+                // The invoice is read whole at the next run, which starts here.
+                return $this->store->saveTrace($connection, $environment, $orderId, $base + ['resume_invoice_id' => $id, 'next_check_at' => Carbon::now()]);
             } catch (DolibarrException $e) {
                 // The invoices read so far are kept; the order is read again at its next check.
                 $this->store->saveTrace($connection, $environment, $orderId, $base + ['next_check_at' => $this->next(false)]);
@@ -171,13 +186,11 @@ final class InvoiceTracer
                 continue; // a credit note linked to the order counts on the invoice it corrects
             }
 
-            $facts = $invoice === null ? InvoiceFacts::gone($id) : $this->reader->facts($invoice);
+            $facts ??= InvoiceFacts::gone($id);
             $link = in_array($id, $manual, true) ? 'manual' : 'linked';
 
             if ($invoice !== null) {
                 $this->references->attach(new ReferenceBinding($this->binding($orderId, $id), $id, ['link' => $link]));
-                $invoices++;
-                $settled = $settled && in_array($facts->status, ['paid', 'abandoned'], true) && $facts->postingStatus !== 'not_posted';
             }
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());
@@ -187,17 +200,26 @@ final class InvoiceTracer
             $this->store->unlink($connection, $environment, $orderId, $linked);
         }
 
+        // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
+        $rows = array_filter($this->store->links($connection, $environment, $orderId), fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
+            && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
+        $invoices = count($rows);
+        // An abandoned invoice is history: only an active one competes with the other service.
+        $active = count(array_filter($rows, static fn (object $row) => $row->invoice_status !== 'abandoned'));
+        $settled = array_filter($rows, static fn (object $row) => !in_array($row->invoice_status, ['paid', 'abandoned'], true) || $row->posting_status === 'not_posted') === [];
         $issuer = $this->issuer === null || $source === '' ? null : ($this->issuer)($environment, $source, $orderId);
         $state = match (true) {
-            $invoices > 0 && $issuer !== null && $issuer !== DolibarrConnector::ID && $issuer !== 'nobody' => self::OTHER_ISSUER,
+            $active > 0 && $issuer !== null && $issuer !== DolibarrConnector::ID && $issuer !== 'nobody' => self::OTHER_ISSUER,
             $invoices > 0 => self::LINKED,
+            // The review stays until an answer that lists the linked objects shows the link.
+            $linked === null && $invoices === 0 && $previous?->review_code === self::REVIEW_MISSING => self::MISSING_LINK,
             // Only an answer that lists the order's linked objects can show that none is an invoice.
             $remote['billed'] === true && $linked !== null => self::MISSING_LINK,
             default => self::PENDING,
         };
 
-        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($connection, $environment, $orderId, $state)
-            + ['state' => $state, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled)]);
+        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state)
+            + ['state' => $state, 'resume_invoice_id' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled)]);
     }
 
     /**
@@ -258,14 +280,13 @@ final class InvoiceTracer
     }
 
     /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */
-    private function review(string $connection, string $environment, string $orderId, string $state): array
+    private function review(?object $trace, string $state): array
     {
         $code = match ($state) {
             self::MISSING_LINK => self::REVIEW_MISSING,
             self::OTHER_ISSUER => self::REVIEW_OTHER_ISSUER,
             default => null,
         };
-        $trace = $this->store->trace($connection, $environment, $orderId);
 
         if ($code === ($trace?->review_code)) {
             return [];

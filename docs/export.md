@@ -282,6 +282,11 @@ An export is followed from the moment it completes; an export from an older aDol
 comparison reads it. An order is read again after `invoices.interval_hours`, and one whose invoices are all paid or
 abandoned after `invoices.stale_days`.
 
+The bounds stop a reading inside an order too. An order that does not fit in one run keeps what was read and goes on at the
+invoice left, in the next run; its state and reviews change only when a whole reading is done. A review for a missing link also
+stays while Dolibarr does not list the order's linked objects. An abandoned invoice does not count as another issuer's competitor:
+the `INVOICE_OTHER_ISSUER` review closes once only abandoned invoices are left.
+
 ### What is read
 
 | Read | Request | What is kept |

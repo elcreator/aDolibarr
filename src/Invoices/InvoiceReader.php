@@ -15,6 +15,10 @@ final class InvoiceReader
 {
     /** Requests sent so far, for the bounds of a run. */
     public int $requests = 0;
+    /** No request starts once `requests` reaches it; null: no bound. */
+    public ?int $limit = null;
+    /** @var \Closure(): bool|null false: no further request starts */
+    public ?\Closure $goOn = null;
 
     public function __construct(private DolibarrClient $client, private ?PostingReader $posting = null)
     {
@@ -72,11 +76,19 @@ final class InvoiceReader
     private function creditNotes(string $id): array
     {
         $rows = [];
-        $this->requests++;
+        $pages = $this->client->paginate('invoices', ['sqlfilters' => Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and '
+            . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE)], 50);
+        $this->spend();
 
-        foreach ($this->client->paginate('invoices', ['sqlfilters' => Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and '
-            . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE)], 50) as $row) {
-            $rows[] = $row;
+        // Every full page of 50 makes the next request: counted and bounded like any other.
+        while ($pages->valid()) {
+            $rows[] = $pages->current();
+
+            if (count($rows) % 50 === 0) {
+                $this->spend();
+            }
+
+            $pages->next();
         }
 
         return $rows;
@@ -112,10 +124,20 @@ final class InvoiceReader
             : ['status' => InvoiceFacts::UNKNOWN, 'reason' => 'ledger_answer_invalid'];
     }
 
+    /** Counts the request about to be sent. @throws InvoiceBudgetReached */
+    private function spend(): void
+    {
+        if (($this->limit !== null && $this->requests >= $this->limit) || ($this->goOn !== null && !($this->goOn)())) {
+            throw new InvoiceBudgetReached();
+        }
+
+        $this->requests++;
+    }
+
     /** @throws DolibarrException */
     private function get(string $path): mixed
     {
-        $this->requests++;
+        $this->spend();
         $data = $this->client->get($path)->data;
 
         if (!is_array($data)) {

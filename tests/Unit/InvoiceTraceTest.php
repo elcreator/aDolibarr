@@ -61,7 +61,9 @@ final class AdolibarrFakeInvoices
             if ($path === 'invoices' && preg_match("#t\\.fk_facture_source:=:(\\d+)#", (string) ($query['sqlfilters'] ?? ''), $m)) {
                 $notes = array_values(array_filter($this->invoices, static fn (array $i) => (string) ($i['fk_facture_source'] ?? '') === $m[1] && (int) $i['type'] === 2));
 
-                return $notes === [] ? $missing : $json($notes);
+                $page = array_slice($notes, (int) ($query['page'] ?? 0) * (int) ($query['limit'] ?? 100), (int) ($query['limit'] ?? 100));
+
+                return $page === [] && (int) ($query['page'] ?? 0) === 0 ? $missing : $json($page);
             }
 
             throw new RuntimeException("Unexpected request {$path}");
@@ -447,4 +449,111 @@ it('goes on with the next order when tracing one fails in an unexpected way, and
         ->and(DB::table(InvoiceStore::TRACES)->orderBy('order_id')->pluck('next_check_at', 'order_id')->map(fn ($at) => substr((string) $at, 0, 16))->all())
         ->toBe(['1001' => '2026-12-23 10:00', '1002' => '2026-12-23 10:00'])
         ->and($tracer->poll(10, 100))->toBe(0);
+});
+
+
+it('keeps its request bound inside an order, counts every page of credit notes, and goes on where it stopped', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11', '12']);
+
+    foreach (['10', '11', '12'] as $id) {
+        $this->dolibarr->invoice($id, '100.00000000', ['2'], '100.00000000');
+    }
+
+    $tracer = adolibarrTracer($this->dolibarr);
+    // Invoice 10 takes 3 requests, so with the order's 1 the bound of 6 stops invoice 11 before its credit notes.
+    $tracer->poll(10, 6);
+
+    expect($this->dolibarr->requests)->toBe(['orders/2', 'invoices/10', 'invoices/10/payments', 'invoices', 'invoices/11', 'invoices/11/payments'])
+        ->and(DB::table(InvoiceStore::LINKS)->pluck('invoice_id')->all())->toBe(['10'])
+        ->and(DB::table(InvoiceStore::TRACES)->first())->resume_invoice_id->toBe('11')->state->toBe('pending')->review_code->toBeNull();
+
+    $this->dolibarr->requests = [];
+    $tracer->poll(10, 5);
+
+    // Invoice 10 is not read again; the order is, and the cycle ends with invoice 12.
+    expect(array_slice($this->dolibarr->requests, 0, 2))->toBe(['orders/2', 'invoices/11'])
+        ->and(array_count_values($this->dolibarr->requests)['invoices/10'] ?? 0)->toBe(0)
+        ->and(DB::table(InvoiceStore::TRACES)->first())->resume_invoice_id->toBe('12')->state->toBe('pending');
+
+    $this->dolibarr->requests = [];
+    $tracer->poll(10, 100);
+
+    expect(DB::table(InvoiceStore::LINKS)->pluck('invoice_id')->all())->toBe(['10', '11', '12'])
+        ->and(DB::table(InvoiceStore::TRACES)->first())->resume_invoice_id->toBeNull()->state->toBe(InvoiceTracer::LINKED);
+
+    // 120 credit notes are 3 pages: each page counts as a request.
+    adolibarrInvoiceExport('1002', '3');
+    $this->dolibarr->order('3', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['3'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    $this->dolibarr->requests = [];
+    $tracer->poll(10, 5);
+
+    expect(count($this->dolibarr->requests))->toBe(5)
+        ->and(DB::table(InvoiceStore::TRACES)->where('order_id', '1002')->value('resume_invoice_id'))->toBe('20')
+        ->and(DB::table(InvoiceStore::LINKS)->where('order_id', '1002')->count())->toBe(0);
+
+    $tracer->poll(10, 6);
+
+    expect(DB::table(InvoiceStore::TRACES)->where('order_id', '1002')->value('state'))->toBe(InvoiceTracer::LINKED)
+        ->and($tracer->view('1002')['invoices'][0]['credit'])->toMatchArray(['status' => 'full', 'credited_minor' => 12000]);
+});
+
+it('stops inside an order when the time is up', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->invoice('11', '100.00000000', ['2'], '100.00000000');
+    $left = 5;
+
+    adolibarrTracer($this->dolibarr)->poll(10, 100, function () use (&$left): bool {
+        return $left-- > 0;
+    });
+
+    // The check before the order and one before each request: the order's 1 and the first invoice's 3 fit, the second invoice does not.
+    expect(count($this->dolibarr->requests))->toBe(4)
+        ->and(DB::table(InvoiceStore::TRACES)->value('resume_invoice_id'))->toBe('11');
+});
+
+it('keeps an open missing-link review while a reading does not list the linked objects', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', []);
+    $tracer = adolibarrTracer($this->dolibarr);
+
+    expect($tracer->trace('1001'))->review_code->toBe(InvoiceTracer::REVIEW_MISSING);
+
+    $revision = DB::table(InvoiceStore::TRACES)->value('review_revision');
+    $this->dolibarr->orders['2'] = ['id' => '2', 'socid' => '7', 'billed' => '1'];
+
+    expect($tracer->trace('1001'))->review_code->toBe(InvoiceTracer::REVIEW_MISSING)->state->toBe(InvoiceTracer::MISSING_LINK)->review_revision->toBe($revision);
+
+    // An answer that lists them and shows an invoice closes it.
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+
+    expect($tracer->trace('1001'))->review_code->toBeNull()->state->toBe(InvoiceTracer::LINKED);
+});
+
+it('opens an issuer review only for an active invoice, and closes it once the accountant abandons the invoice', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $tracer = adolibarrTracer($this->dolibarr, static fn () => 'fakturoid');
+
+    expect($tracer->trace('1001'))->review_code->toBe(InvoiceTracer::REVIEW_OTHER_ISSUER);
+
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000', 3);
+
+    expect($tracer->trace('1001'))->review_code->toBeNull()->state->toBe(InvoiceTracer::LINKED);
+
+    // A new active invoice of the other service's order reopens it.
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('11', '100.00000000', ['2'], '100.00000000');
+
+    expect($tracer->trace('1001'))->review_code->toBe(InvoiceTracer::REVIEW_OTHER_ISSUER);
 });

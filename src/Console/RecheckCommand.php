@@ -109,7 +109,7 @@ class RecheckCommand extends Command
         $tracer = $tracer();
 
         if ($orderId === '') {
-            $traced = $tracer->poll(max(1, (int) ($bounds['max_orders'] ?? 20)), max(1, (int) ($bounds['max_reads'] ?? 80)), static fn (): bool => hrtime(true) < $until);
+            $traced = $tracer->poll(max(1, (int) ($bounds['max_orders'] ?? 20)), max(4, (int) ($bounds['max_reads'] ?? 80)), static fn (): bool => hrtime(true) < $until);
             $traced === 0 || $this->line($label . "invoices of {$traced} exported orders followed.");
 
             return true;
