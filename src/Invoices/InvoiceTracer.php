@@ -177,7 +177,14 @@ final class InvoiceTracer
         $settled = true;
 
         foreach ($ids as $id) {
-            $invoice = $this->reader->invoice($id);
+            try {
+                $invoice = $this->reader->invoice($id);
+            } catch (DolibarrException $e) {
+                // The invoices read so far are kept; the order is read again at its next check.
+                $this->store->saveTrace($connection, $environment, $orderId, $base + ['next_check_at' => $this->next(false)]);
+
+                throw $e;
+            }
 
             if ($invoice !== null && (int) ($invoice['type'] ?? 0) === InvoiceFacts::TYPE_CREDIT_NOTE) {
                 continue; // a credit note linked to the order counts on the invoice it corrects
@@ -204,7 +211,8 @@ final class InvoiceTracer
         $state = match (true) {
             $invoices > 0 && $issuer !== null && $issuer !== DolibarrConnector::ID && $issuer !== 'nobody' => self::OTHER_ISSUER,
             $invoices > 0 => self::LINKED,
-            $remote['billed'] === true => self::MISSING_LINK,
+            // Only an answer that lists the order's linked objects can show that none is an invoice.
+            $remote['billed'] === true && $linked !== null => self::MISSING_LINK,
             default => self::PENDING,
         };
 

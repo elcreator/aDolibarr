@@ -265,6 +265,24 @@ it('waits while the order is not invoiced, and opens a review when Dolibarr says
         ->and($reviews->find($item->id))->toBeNull();
 });
 
+it('opens no review while Dolibarr does not list the linked objects of the order, and keeps what it read when an invoice cannot be read', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->orders['2'] = ['id' => '2', 'socid' => '7', 'billed' => '1'];
+    $tracer = adolibarrTracer($this->dolibarr);
+
+    expect($tracer->trace('1001'))->state->toBe(InvoiceTracer::PENDING)->review_code->toBeNull();
+
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    // Another object than the invoice asked for says nothing about it.
+    $this->dolibarr->invoices['11'] = ['id' => '99'];
+    Carbon::setTestNow('2026-12-22 11:00:00');
+
+    expect(adolibarrCaught(fn () => $tracer->trace('1001')))->toBeInstanceOf(Elcreator\aDolibarr\Dolibarr\DolibarrException::class)
+        ->and(DB::table(InvoiceStore::LINKS)->pluck('invoice_id')->all())->toBe(['10'])
+        ->and(DB::table(InvoiceStore::TRACES)->value('next_check_at'))->toStartWith('2026-12-23 11:00');
+});
+
 it('links an invoice a manager names only when Dolibarr shows an issued invoice of the same thirdparty', function () {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', []);

@@ -48,7 +48,7 @@ final class InvoiceReader
         }
 
         try {
-            return $this->get("invoices/{$id}");
+            $invoice = $this->get("invoices/{$id}");
         } catch (DolibarrException $e) {
             if ($e->errorCode === 'NOT_FOUND') {
                 return null;
@@ -56,6 +56,8 @@ final class InvoiceReader
 
             throw $e;
         }
+
+        return (string) ($invoice['id'] ?? '') === $id ? $invoice : throw new DolibarrException('INVALID_RESPONSE', "Dolibarr answered GET invoices/{$id} with another object.");
     }
 
     /** The invoice with its payments, credit notes and posting; a part that cannot be read is unknown. */
