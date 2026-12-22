@@ -449,7 +449,8 @@ it('never lets aDolibarr create an invoice: capability, configuration and the is
         ->and((new InvoiceGate(true, static fn () => null, true))->refusals('live', 'scommerce', '1001'))->toBe(['issuer_unknown'])
         ->and((new InvoiceGate(true, null, true))->allows('live', 'scommerce', '1001'))->toBeFalse()
         ->and((new InvoiceGate(true, $dolibarr, true))->allows('live', 'scommerce', '1001'))->toBeTrue()
-        ->and(InvoiceGate::CREATES_INVOICES)->toBeFalse();
+        // The package declares invoicing as external_only, so the gate built from the declaration never allows it.
+        ->and(InvoiceGate::declared(null, true, $dolibarr)->refusals('live', 'scommerce', '1001'))->toBe(['capability']);
 });
 
 it('reads the service aFina gave the order to, and an order of another service ends as other_issuer', function () {

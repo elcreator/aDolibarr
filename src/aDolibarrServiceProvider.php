@@ -2,6 +2,7 @@
 
 namespace Elcreator\aDolibarr;
 
+use Elcreator\aDolibarr\Capabilities\DolibarrCapabilities;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Console\RecheckCommand;
@@ -17,6 +18,7 @@ use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliationSource;
 use Elcreator\aDolibarr\Sync\CustomerSync;
 use Elcreator\aDolibarr\Sync\ProductIdentity;
+use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Commerce\ProductProviderInterface;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -85,6 +87,13 @@ class aDolibarrServiceProvider extends ServiceProvider
             $register($this->app->make(ConnectorRegistry::class));
         } else {
             $this->app->afterResolving(ConnectorRegistry::class, $register);
+        }
+
+        // The capabilities, once aFina's registry appears; an older aFina has none and never calls this.
+        if (DolibarrCapabilities::available()) {
+            $this->app->afterResolving(CapabilityRegistry::class, static function (CapabilityRegistry $registry): void {
+                DolibarrCapabilities::register($registry);
+            });
         }
 
         // Subscribers go in when the registry appears: before the delivery worker reads the
