@@ -164,7 +164,8 @@ bounds apply to each connection.
 ### Invoice keys
 
 How `adolibarr:recheck` follows the invoices of exported orders ([Invoices and payments](export.md#invoices-and-payments)).
-The bounds apply to each connection; `recheck.max_seconds` bounds this step too.
+The bounds apply to each connection; `recheck.max_seconds` bounds this step too, counted from the start of the
+connection's run.
 
 | Key | Type, default | Meaning |
 | --- | --- | --- |
@@ -173,7 +174,6 @@ The bounds apply to each connection; `recheck.max_seconds` bounds this step too.
 | `invoices.max_reads` | int, `80` | Requests in one run: the order, then for each invoice the invoice, its payments and its credit notes. |
 | `invoices.interval_hours` | int, `24` | An order is read again after so many hours. |
 | `invoices.stale_days` | int, `7` | An order whose invoices are all paid or abandoned is read again after so many days. |
-| `invoices.report_money` | bool, `false` | Report the payments and credit notes of the invoices to aFina's money ledger (aFina 0.1.82 or later). See [Money in the ledger](export.md#money-in-the-ledger) before you switch it on. |
 | `invoices.create` | bool, `false` | Let aDolibarr create invoices in Dolibarr. aDolibarr has no such code yet, so nothing is created either way. |
 
 ### Order export keys

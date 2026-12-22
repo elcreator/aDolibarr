@@ -185,7 +185,11 @@ final class OrderReconciliationSource implements ReconciliationSource
 
         $meta = (array) $reference->metadata;
         // Every export the reconciliation reads, older ones included, has its invoices followed too.
-        InvoiceStore::seed($identity->connectionId, $identity->environment, $local->entityId, $reference->externalId, (string) ($meta['commerce_source'] ?? $local->source));
+        try {
+            InvoiceStore::seed($identity->connectionId, $identity->environment, $local->entityId, $reference->externalId, (string) ($meta['commerce_source'] ?? $local->source));
+        } catch (\Throwable $e) {
+            function_exists('report') && report($e);
+        }
         $cancelled = ($meta['state'] ?? '') === 'cancelled' || $access->settings->cancelledInShop($order->status, $order->paymentStatus);
 
         return Observation::present(OrderFields::sent($meta, $this->lines[$identity->hash()] ?? null, $cancelled));

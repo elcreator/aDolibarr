@@ -271,7 +271,7 @@ found; an export whose delivery aFina has already pruned is found only up to 500
 
 aDolibarr creates no invoice. The accountant invoices the exported order in Dolibarr, by hand or with Dolibarr's own
 tools, and aDolibarr follows what Dolibarr shows. `adolibarr:recheck` reads the orders that are due after the order
-comparison above, within `invoices.max_orders`, `invoices.max_reads` and `recheck.max_seconds` ([Invoice
+comparison above, within `invoices.max_orders`, `invoices.max_reads` and what is left of `recheck.max_seconds` ([Invoice
 keys](configuration.md#invoice-keys)). It only reads Dolibarr. To read one order now:
 
 ```sh
@@ -344,23 +344,14 @@ so aDolibarr never makes a competing invoice. `adolibarr.order` lists what stand
 
 ### Money in the ledger
 
-With `invoices.report_money` on (aFina 0.1.82 or later), each payment allocation and each validated credit note of a
-followed invoice is reported to aFina's money ledger with the source `dolibarr`: kind `payment` with the payment ref
-as its id, or kind `credit` with the credit note id, and the invoice id as the allocation. The candidates are the
-orders bound to the invoice, each with its shop total as what it owes. aFina adopts each once or asks a person
-([Money recorded in an accounting service](https://github.com/elcreator/aFina/blob/main/docs/external-money.md)).
-A payment without a ref is not reported. A payment or credit note that a complete reading no longer lists is withdrawn
-(`deallocated` or `reversed`); an unreadable list withdraws nothing.
-
-It is off by default. aDolibarr exports only orders the shop has been paid for, so a payment the accountant books in
-Dolibarr is mostly the shop's own money again: the ledger then shows it as `EXTERNAL_MONEY_EXCESS` for a person to
-decline. Switch it on where customers also pay into Dolibarr directly. aDolibarr exports no payment to Dolibarr, so
-there is nothing of its own to tell apart from such a payment.
+The payments and credit notes are kept with their ids, amounts and dates, but not yet reported to aFina's [money
+ledger](https://github.com/elcreator/aFina/blob/main/docs/external-money.md). aDolibarr exports no payment to Dolibarr,
+so there is no export of its own to tell apart from a payment booked there.
 
 ### What is not covered
 
-- The field names above are those of Dolibarr 20.0 as assumed from its source, not recorded against a live instance:
-  check them in the API explorer of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
+- The field names above are those of Dolibarr 20.0 as assumed from its source, not recorded against a live instance
+  (only an order's empty `linkedObjectsIds`, `[]`, is in the recorded answers): check them in the API explorer of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
 - An invoice that Dolibarr no longer links to the order is marked `unlinked`; its binding in aFina's references stays,
   since aFina has no call to remove one.
 - A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not

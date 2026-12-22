@@ -12,8 +12,6 @@ use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
-use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
-use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
@@ -50,37 +48,22 @@ final class InvoiceTracer
         private ExternalReferenceRepository $references,
         private InvoiceStore $store,
         private ?\Closure $issuer = null,
-        private ?MoneyReporter $money = null,
         private int $intervalHours = 24,
         private int $staleDays = 7,
     ) {
     }
 
     /**
-     * The tracer of a connection as the site is set up: a PostingReader the site bound, aFina's issuer of the order,
-     * and the money reports when `invoices.report_money` is on and aFina has the ledger.
+     * The tracer of a connection as the site is set up: a PostingReader the site bound and aFina's issuer of the order.
      *
      * @param array<string, mixed> $config `cms.settings.aDolibarr`
      */
     public static function make(OrderAccess $access, Container $app, array $config): self
     {
         $invoices = (array) ($config['invoices'] ?? []);
-        $money = null;
-
-        if (($invoices['report_money'] ?? false) === true && MoneyReporter::supported()) {
-            $providers = $app->make(ProviderRegistry::class);
-            $providers->hasInternalSource(MoneyReporter::SOURCE) || $providers->registerInternalSource(MoneyReporter::SOURCE);
-            $money = new MoneyReporter($app->make(ExternalMoneyLedger::class), $app->make(ExternalReferenceRepository::class), static function (string $orderId) use ($access): ?int {
-                try {
-                    return $access->shop()->get($orderId)->total->amount_minor;
-                } catch (\Throwable) {
-                    return null;
-                }
-            });
-        }
 
         return new self($access->scope, new InvoiceReader($access->client(), $app->bound(PostingReader::class) ? $app->make(PostingReader::class) : null),
-            $app->make(ExternalReferenceRepository::class), new InvoiceStore(), self::issuer($app), $money,
+            $app->make(ExternalReferenceRepository::class), new InvoiceStore(), self::issuer($app),
             max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)));
     }
 
@@ -122,6 +105,10 @@ final class InvoiceTracer
                 $this->trace($orderId);
             } catch (DolibarrException) {
                 // Says nothing about the invoices: the next run reads again.
+            } catch (\Throwable $e) {
+                // Anything else, such as a binding aFina refuses: the order waits for its next check, never blocks the others.
+                $this->store->saveTrace($this->scope->connectionId, $this->scope->environment, $orderId, ['next_check_at' => $this->next(false)]);
+                function_exists('report') && report($e);
             }
 
             $done++;
@@ -163,12 +150,6 @@ final class InvoiceTracer
 
         $known = $this->store->links($connection, $environment, $orderId);
         $manual = array_map(static fn (object $row) => (string) $row->invoice_id, array_filter($known, static fn (object $row) => $row->link === 'manual'));
-        $previous = [];
-
-        foreach ($known as $row) {
-            $previous[(string) $row->invoice_id] = $row;
-        }
-
         // Unknown when Dolibarr does not list the order's linked objects: the rows read before are kept as they are.
         $linked = $remote['invoices'];
         $ids = array_values(array_unique(array_merge($linked ?? array_map(static fn (object $row) => (string) $row->invoice_id,
@@ -197,7 +178,6 @@ final class InvoiceTracer
                 $this->references->attach(new ReferenceBinding($this->binding($orderId, $id), $id, ['link' => $link]));
                 $invoices++;
                 $settled = $settled && in_array($facts->status, ['paid', 'abandoned'], true) && $facts->postingStatus !== 'not_posted';
-                $this->money?->report($this->scope, $source, $facts, isset($previous[$id]) ? $previous[$id] : null);
             }
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());

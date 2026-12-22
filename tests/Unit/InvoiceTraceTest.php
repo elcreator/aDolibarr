@@ -7,7 +7,6 @@ use Elcreator\aDolibarr\Invoices\InvoiceReader;
 use Elcreator\aDolibarr\Invoices\InvoiceReviews;
 use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Invoices\InvoiceTracer;
-use Elcreator\aDolibarr\Invoices\MoneyReporter;
 use Elcreator\aDolibarr\Invoices\PostingReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Sync\SyncScope;
@@ -95,11 +94,11 @@ function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $con
     }
 }
 
-function adolibarrTracer(AdolibarrFakeInvoices $dolibarr, ?Closure $issuer = null, ?PostingReader $posting = null, ?MoneyReporter $money = null,
-    string $connection = ADOLIBARR_INV_CONN, string $environment = 'live'): InvoiceTracer
+function adolibarrTracer(AdolibarrFakeInvoices $dolibarr, ?Closure $issuer = null, ?PostingReader $posting = null, string $connection = ADOLIBARR_INV_CONN,
+    string $environment = 'live'): InvoiceTracer
 {
     return new InvoiceTracer(new SyncScope($connection, $environment), new InvoiceReader(adolibarrClient($dolibarr->http()), $posting), new ExternalReferenceRepository(),
-        new InvoiceStore(), $issuer, $money);
+        new InvoiceStore(), $issuer);
 }
 
 beforeEach(function () {
@@ -415,85 +414,37 @@ it('never lets aDolibarr create an invoice: capability, configuration and the is
         ->and(InvoiceGate::CREATES_INVOICES)->toBeFalse();
 });
 
-it('works without the money ledger of a newer aFina', function () {
-    expect(MoneyReporter::supported('Elcreator\aFina\Finance\External\NoSuchLedger'))->toBeFalse()
-        ->and(MoneyReporter::supported())->toBe(class_exists('Elcreator\aFina\Finance\External\ExternalMoneyLedger'));
-});
+it('reads the service aFina gave the order to, and an order of another service ends as other_issuer', function () {
+    DB::table('afina_document_issuers')->insert(['id' => '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e77', 'environment' => 'live', 'source' => 'scommerce', 'local_type' => 'order',
+        'local_id' => '1001', 'state' => 'assigned', 'provider' => 'fakturoid', 'rule' => 'rule:1', 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+    $this->app->singleton(Elcreator\aFina\Documents\Issuers\DocumentIssuers::class, static fn ($app) => new Elcreator\aFina\Documents\Issuers\DocumentIssuers(
+        new Elcreator\aFina\Documents\Issuers\IssuerRegistry(), static fn () => null, $app->make(Elcreator\aFina\Documents\DocumentQueries::class),
+        $app->make(Elcreator\aFina\Delivery\DeliveryOperations::class), $app->make(Elcreator\aFina\Checkpoints\CheckpointRepository::class)));
+    $issuer = InvoiceTracer::issuer($this->app);
 
-/** The tracer with money reports, as InvoiceTracer::make() builds it when `invoices.report_money` is on. */
-function adolibarrMoneyTracer(Illuminate\Container\Container $app, AdolibarrFakeInvoices $dolibarr, array $due): InvoiceTracer
-{
-    $app->singleton(Elcreator\aFina\Finance\ProviderRegistry::class);
-    $app->singleton(Elcreator\aFina\Events\SubscriptionRegistry::class);
-    $app->singleton(Elcreator\aFina\Events\EventPublisher::class, static fn ($app) => new Elcreator\aFina\Outbox\OutboxPublisher(
-        $app->make(Elcreator\aFina\Events\SubscriptionRegistry::class), 'eu'));
-    $app->make(Elcreator\aFina\Finance\ProviderRegistry::class)->registerInternalSource(MoneyReporter::SOURCE);
-    $money = new MoneyReporter($app->make(Elcreator\aFina\Finance\External\ExternalMoneyLedger::class), new ExternalReferenceRepository(),
-        static fn (string $orderId) => $due[$orderId] ?? null);
+    expect($issuer('live', 'scommerce', '1001'))->toBe('fakturoid')
+        ->and($issuer('live', 'scommerce', '1002'))->toBeNull()
+        ->and($issuer('test', 'scommerce', '1001'))->toBeNull();
 
-    return adolibarrTracer($dolibarr, money: $money);
-}
-
-function adolibarrMovements(): array
-{
-    return DB::table('afina_finance_external_money')->orderBy('id')->get(['kind', 'remote_id', 'allocation_id', 'amount_minor', 'state', 'code', 'source'])
-        ->map(static fn ($row) => (array) $row)->all();
-}
-
-it('reports a partial payment and a credit note of an invoice to the money ledger once, and withdraws what Dolibarr no longer lists', function () {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10']);
-    $this->dolibarr->invoice('10', '100.00000000', ['2'], '40.00000000');
-    $this->dolibarr->invoice('12', '20.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
-    $this->dolibarr->payments['10'] = [
-        ['amount' => '40.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-0001'],
-        // Without its ref a payment has no identity to adopt it by.
-        ['amount' => '1.00000000', 'type' => 'LIQ', 'date' => 1796601600],
-    ];
-    $tracer = adolibarrMoneyTracer($this->app, $this->dolibarr, ['1001' => 10000]);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
 
-    $tracer->trace('1001');
-    $first = adolibarrMovements();
-
-    expect($first)->toHaveCount(2)
-        ->and($first[0])->toMatchArray(['kind' => 'payment', 'remote_id' => 'PAY2612-0001', 'allocation_id' => '10', 'amount_minor' => 4000, 'state' => 'review',
-            'code' => 'EXTERNAL_MONEY_PARTIAL', 'source' => 'dolibarr'])
-        ->and($first[1])->toMatchArray(['kind' => 'credit', 'remote_id' => '12', 'allocation_id' => '10', 'amount_minor' => 2000]);
-
-    // The same reading again adds nothing.
-    $events = DB::table('afina_finance_external_money_events')->count();
-    $tracer->trace('1001');
-    expect(adolibarrMovements())->toBe($first)->and(DB::table('afina_finance_external_money_events')->count())->toBe($events);
-
-    // A payment list that cannot be read says nothing about the payments.
-    $this->dolibarr->payments['10'] = 500;
-    $tracer->trace('1001');
-    expect(adolibarrMovements()[0]['state'])->toBe('review');
-
-    // The accountant removed the payment and abandoned the credit note.
-    $this->dolibarr->payments['10'] = [];
-    $this->dolibarr->invoices['12']['status'] = '3';
-    $tracer->trace('1001');
-
-    expect(array_column(adolibarrMovements(), 'state'))->toBe(['deallocated', 'reversed']);
+    expect(adolibarrTracer($this->dolibarr, $issuer)->trace('1001')->state)->toBe(InvoiceTracer::OTHER_ISSUER);
 });
 
-it('reports a payment of an invoice of two orders with both orders as candidates, for a person to choose', function () {
+it('goes on with the next order when tracing one fails in an unexpected way, and checks that one again later', function () {
     adolibarrInvoiceExport('1001', '2');
     adolibarrInvoiceExport('1002', '3');
     $this->dolibarr->order('2', ['10']);
-    $this->dolibarr->order('3', ['10']);
-    $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '0', 2);
-    $this->dolibarr->payments['10'] = [['amount' => '150.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-0007']];
-    $tracer = adolibarrMoneyTracer($this->app, $this->dolibarr, ['1001' => 10000, '1002' => 5000]);
+    $this->dolibarr->order('3', ['11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->invoice('11', '100.00000000', ['3'], '100.00000000');
+    $issuer = static fn (string $environment, string $source, string $orderId) => $orderId === '1001' ? throw new LogicException('broken') : null;
+    $tracer = adolibarrTracer($this->dolibarr, $issuer);
 
-    $tracer->trace('1001');
-    $tracer->trace('1002');
-    $row = DB::table('afina_finance_external_money')->first();
-    $candidates = array_column(json_decode($row->candidates, true), 'id');
-    sort($candidates);
-
-    expect(DB::table('afina_finance_external_money')->count())->toBe(1)
-        ->and($row->state)->toBe('review')
-        ->and($candidates)->toBe(['1001', '1002']);
+    expect($tracer->poll(10, 100))->toBe(2)
+        ->and(DB::table(InvoiceStore::TRACES)->orderBy('order_id')->pluck('next_check_at', 'order_id')->map(fn ($at) => substr((string) $at, 0, 16))->all())
+        ->toBe(['1001' => '2026-12-23 10:00', '1002' => '2026-12-23 10:00'])
+        ->and($tracer->poll(10, 100))->toBe(0);
 });

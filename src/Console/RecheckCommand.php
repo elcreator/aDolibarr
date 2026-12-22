@@ -56,10 +56,11 @@ class RecheckCommand extends Command
             $label = "[adolibarr:recheck] {$connection->accountKey()} {$connection->environment()}: ";
 
             try {
+                $until = hrtime(true) + max(1, (int) ($config['recheck']['max_seconds'] ?? 45)) * 1_000_000_000;
                 $access = OrderAccess::forConnection($connection, $app, $config);
                 $orders = OrderReconciliation::make($app, $access);
                 $failed = !($orderId !== '' ? $this->order($orders, $orderId, $label) : $this->poll($orders, (array) ($config['recheck'] ?? []), $label)) || $failed;
-                $failed = !$this->invoices(InvoiceTracer::make($access, $app, $config), $orderId, $config, $label) || $failed;
+                $failed = !$this->invoices(static fn () => InvoiceTracer::make($access, $app, $config), $orderId, $config, $label, $until) || $failed;
             } catch (\Throwable $e) {
                 // One connection that cannot be listed holds up no other; the next run goes on where this one stopped.
                 $failed = true;
@@ -91,11 +92,13 @@ class RecheckCommand extends Command
     }
 
     /**
-     * Follows the invoices of exported orders: one order now, or what is due within the `invoices` bounds.
+     * Follows the invoices of exported orders: one order now, or what is due within the `invoices` bounds and the time
+     * left of the connection's run.
      *
+     * @param \Closure(): InvoiceTracer $tracer
      * @param array<string, mixed> $config `cms.settings.aDolibarr`
      */
-    private function invoices(InvoiceTracer $tracer, string $orderId, array $config, string $label): bool
+    private function invoices(\Closure $tracer, string $orderId, array $config, string $label, int $until): bool
     {
         $bounds = (array) ($config['invoices'] ?? []);
 
@@ -103,8 +106,9 @@ class RecheckCommand extends Command
             return true;
         }
 
+        $tracer = $tracer();
+
         if ($orderId === '') {
-            $until = hrtime(true) + max(1, (int) ($config['recheck']['max_seconds'] ?? 45)) * 1_000_000_000;
             $traced = $tracer->poll(max(1, (int) ($bounds['max_orders'] ?? 20)), max(1, (int) ($bounds['max_reads'] ?? 80)), static fn (): bool => hrtime(true) < $until);
             $traced === 0 || $this->line($label . "invoices of {$traced} exported orders followed.");
 
