@@ -50,6 +50,14 @@ it('registers the declaration when the registry appears, and invoicing is extern
         ->and($registry->error('dolibarr'))->toBeNull();
 });
 
+it('registers the declaration also when the registry was resolved before the provider', function () {
+    $registry = $this->app->make(CapabilityRegistry::class);
+    (new aDolibarrServiceProvider($this->app))->register();
+
+    expect($registry->declaration('dolibarr'))->not->toBeNull()
+        ->and($registry->error('dolibarr'))->toBeNull();
+});
+
 it('declares payment and read-back as assisted, simulated, with the limits of the export doc', function () {
     $declaration = DolibarrCapabilities::declaration();
 

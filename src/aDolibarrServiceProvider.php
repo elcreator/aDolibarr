@@ -91,9 +91,15 @@ class aDolibarrServiceProvider extends ServiceProvider
 
         // The capabilities, once aFina's registry appears; an older aFina has none and never calls this.
         if (DolibarrCapabilities::available()) {
-            $this->app->afterResolving(CapabilityRegistry::class, static function (CapabilityRegistry $registry): void {
+            $capabilities = static function (CapabilityRegistry $registry): void {
                 DolibarrCapabilities::register($registry);
-            });
+            };
+
+            if ($this->app->resolved(CapabilityRegistry::class)) {
+                $capabilities($this->app->make(CapabilityRegistry::class));
+            } else {
+                $this->app->afterResolving(CapabilityRegistry::class, $capabilities);
+            }
         }
 
         // Subscribers go in when the registry appears: before the delivery worker reads the
