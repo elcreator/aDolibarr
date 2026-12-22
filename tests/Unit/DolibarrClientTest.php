@@ -161,6 +161,38 @@ it('follows a same-origin redirect on GET and refuses foreign hosts', function (
     $http->assertNotSent(fn (Request $r) => str_contains($r->url(), 'evil.example'));
 });
 
+it('counts every retry and redirect hop of a counting copy, and stops a retry the bound refuses', function () {
+    $calls = 0;
+    $http = adolibarrHttp([
+        ADOLIBARR_API . '/old' => Factory::response('', 301, ['Location' => '/api/index.php/status']),
+        ADOLIBARR_API . '/status' => adolibarrReplay('status'),
+        ADOLIBARR_API . '/flaky' => function () use (&$calls) {
+            return ++$calls === 1 ? Factory::response('', 503) : adolibarrReplay('status');
+        },
+        ADOLIBARR_API . '/down' => Factory::response('', 502),
+    ]);
+    $counted = 0;
+    $client = adolibarrClient($http)->counting(function () use (&$counted): void {
+        $counted++;
+    });
+
+    $client->get('old');
+    $client->get('flaky');
+
+    expect($counted)->toBe(4);
+
+    // A bound of one request lets the first attempt go and stops the retry before it is sent.
+    $sent = 0;
+    $bounded = adolibarrClient($http, ['read_retries' => 2])->counting(function () use (&$sent): void {
+        if (++$sent > 1) {
+            throw new \RuntimeException('bound');
+        }
+    });
+
+    expect(fn () => $bounded->get('down'))->toThrow(\RuntimeException::class, 'bound');
+    $http->assertSentCount(5);
+});
+
 it('does not follow redirects for writes', function () {
     $http = adolibarrHttp(['*' => Factory::response('', 307, ['Location' => '/api/index.php/orders'])]);
 

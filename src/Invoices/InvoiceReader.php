@@ -97,7 +97,7 @@ final class InvoiceReader
     /**
      * Lists by 50 after the last id read; `$progress` holds `after` and the `notes` so far, only the fields InvoiceFacts reads.
      * When Dolibarr refuses `t.rowid` in sqlfilters or the sort, it lists by page number instead (`mode` page, `page`
-     * the next one) and skips the credit notes it already has.
+     * the next one, `page_first` the first id of the last page) and skips the credit notes it already has.
      *
      * @param array<string, mixed> $progress
      * @return list<mixed>
@@ -106,7 +106,6 @@ final class InvoiceReader
     {
         $filter = Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and ' . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE);
         $progress['notes'] ??= [];
-        $previous = null;
         $known = array_flip(array_map(static fn ($note) => (string) $note['id'], $progress['notes']));
 
         while (true) {
@@ -156,14 +155,18 @@ final class InvoiceReader
                 $progress['after'] = $after;
             }
 
-            // A Dolibarr that ignores the page number answers with the same page again.
-            $first = $rows === [] ? null : (string) ($rows[0]['id'] ?? '');
-
-            if (count($rows) < 50 || ($paged && $first === $previous)) {
+            if (count($rows) < 50) {
                 break;
             }
 
-            $previous = $paged ? $first : null;
+            // A Dolibarr that ignores the page number answers with the same page again: what lies beyond it is unknown, so is the list.
+            if ($paged) {
+                if ((string) $rows[0]['id'] === ($progress['page_first'] ?? null)) {
+                    throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr answered a later page of credit notes with the one before.');
+                }
+
+                $progress['page_first'] = (string) $rows[0]['id'];
+            }
         }
 
         return $progress['notes'];

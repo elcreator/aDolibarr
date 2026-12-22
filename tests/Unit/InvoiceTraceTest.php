@@ -831,7 +831,7 @@ it('stops a run at the bound even when the ledger reader catches the exception t
         ->and(DB::table(InvoiceStore::LINKS)->count())->toBe(0);
 });
 
-it('ends the page-number list when a full page brings no credit note it has not read', function () {
+it('keeps the credit unknown when a later page of credit notes repeats the one before', function () {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['20']);
     $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
@@ -841,8 +841,32 @@ it('ends the page-number list when a full page brings no credit note it has not 
     }
 
     [$this->dolibarr->refuseSort, $this->dolibarr->ignorePage] = [400, true];
-    adolibarrTracer($this->dolibarr)->trace('1001');
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
 
-    // Page 0, then page 1 which is page 0 again: two requests in that form, not an endless list.
-    expect(array_map(static fn (string $l) => substr($l, -2), $this->dolibarr->lists))->toBe(['|0', '|0', '|1']);
+    // Page 0, then page 1 which is page 0 again: two requests in that form, not an endless list, and not 50 of 120 taken for all.
+    expect(array_map(static fn (string $l) => substr($l, -2), $this->dolibarr->lists))->toBe(['|0', '|0', '|1'])
+        ->and($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'unknown', 'credited_minor' => null])
+        ->and($tracer->view('1001')['balance']['credited_minor'])->toBeNull();
+});
+
+it('sees a repeated page of credit notes across runs as well', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    [$this->dolibarr->refuseSort, $this->dolibarr->ignorePage] = [400, true];
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->poll(10, 5);
+
+    expect(json_decode((string) DB::table(InvoiceStore::TRACES)->value('resume_progress'), true))->toMatchArray(['mode' => 'page', 'page' => 1]);
+
+    // The next run asks page 1 alone and gets page 0 again.
+    $tracer->poll(10, 100);
+
+    expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'unknown', 'credited_minor' => null]);
 });

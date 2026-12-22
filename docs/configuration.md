@@ -171,7 +171,7 @@ connection's run.
 | --- | --- | --- |
 | `invoices.trace` | bool, `true` | Follow the invoices Dolibarr links to exported orders. Only GET requests. |
 | `invoices.max_orders` | int, `20` | Orders traced in one run. |
-| `invoices.max_reads` | int, `80` (at least `4`) | Requests in one run: the order, then for each invoice the invoice, its payments and each page of 50 of its credit notes. The bound holds inside an order: one with more invoices is read over several runs, each going on at the invoice the last one left, and inside that invoice after the payments and credit notes already read. The requests of a ledger reader count too, and it is not resumable: keep the bound at least 2 above its most requests for one invoice. |
+| `invoices.max_reads` | int, `80` (at least `4`) | Requests in one run: the order, then for each invoice the invoice, its payments and each page of 50 of its credit notes. The bound holds inside an order: one with more invoices is read over several runs, each going on at the invoice the last one left, and inside that invoice after the payments and credit notes already read. The requests of a ledger reader count too (each retry and redirect hop apart), and it is not resumable: keep the bound at least 2 above its most requests for one invoice. |
 | `invoices.interval_hours` | int, `24` | An order is read again after so many hours. |
 | `invoices.stale_days` | int, `7` | An order whose invoices are all paid or abandoned is read again after so many days. |
 | `invoices.create` | bool, `false` | Let aDolibarr create invoices in Dolibarr. aDolibarr has no such code yet, so nothing is created either way. |

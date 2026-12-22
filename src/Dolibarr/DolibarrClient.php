@@ -23,7 +23,7 @@ final class DolibarrClient
 
     /** @var \Closure(int): void */
     private \Closure $sleep;
-    /** @var \Closure(): void|null runs before every request of a counting copy; it throws to stop the request */
+    /** @var \Closure(): void|null runs before every HTTP request of a counting copy, retries and redirects included; it throws to stop it */
     private ?\Closure $beforeRequest = null;
 
     /** @param ?callable(int): void $sleep microsecond sleeper, replaceable in tests */
@@ -56,10 +56,6 @@ final class DolibarrClient
     /** @param array<string, scalar|null> $query */
     public function request(string $method, string $path, array $query = [], ?array $json = null): DolibarrResponse
     {
-        if ($this->beforeRequest !== null) {
-            ($this->beforeRequest)();
-        }
-
         $method = strtoupper($method);
         $url = $this->settings->apiBase() . '/' . ltrim($path, '/');
         $attempts = $method === 'GET' ? $this->settings->readRetries + 1 : 1;
@@ -142,6 +138,11 @@ final class DolibarrClient
         $origin = $this->origin($url);
 
         for ($hop = 0; ; $hop++) {
+            // Every attempt and redirect hop is a request of its own to a bound.
+            if ($this->beforeRequest !== null) {
+                ($this->beforeRequest)();
+            }
+
             try {
                 $response = $this->http
                     ->withHeaders(['DOLAPIKEY' => $this->apiKey, 'Accept' => 'application/json'])

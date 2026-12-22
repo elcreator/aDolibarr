@@ -355,13 +355,15 @@ actions are refused, since the order of the same id there is another order.
 Credit notes are listed after the last id read, with `t.rowid` in `sqlfilters` and `sortfield=t.rowid`, so a run can go
 on there. If Dolibarr refuses that (a bad request, a denied one or a failed query), they are listed by page number in
 Dolibarr's default order (`t.rowid` ascending, from the 20.0.4 source), skipping the ones already read; a page
-identical to the one before it ends the list. If the page-number request fails too, the credit is unknown.
+that starts like the one before it means Dolibarr ignores the page number, so the rest is not known and neither is the
+credit. If the page-number request fails too, the credit is unknown.
 
 The requests of a ledger reader the site bound (`PostingReader`) count against `invoices.max_reads` like the reader's
-own. Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
+own; each retry and redirect hop of the ledger reader counts as a request of its own. Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
 posting status is never taken from a reader that was cut off. The reader is not resumable, so a run that goes on after
 the payments and credit notes were read needs the order, the invoice and every request of the reader: keep
-`invoices.max_reads` at least 2 above the most requests the reader sends for one invoice, or no run ever completes it.
+`invoices.max_reads` at least 2 above the most requests the reader sends for one invoice, retries included, or no run
+ever completes it.
 
 ### Creating invoices
 
