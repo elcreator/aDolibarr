@@ -672,3 +672,34 @@ it('drops the binding of an invoice Dolibarr no longer links to the order, and k
 
     expect($bound('10'))->toBe(['1001']);
 });
+
+it('makes the credit of an invoice unknown when a credit note has no status or one it does not know', function (array $status) {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '80.00000000');
+    $this->dolibarr->invoice('12', '20.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    // Drafts and abandoned credit notes lower nothing and keep the credit known.
+    $this->dolibarr->invoice('13', '5.00000000', [], '0', 0, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-5.00000000']);
+    $this->dolibarr->invoice('14', '5.00000000', [], '0', 3, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-5.00000000']);
+    $this->dolibarr->invoice('15', '7.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-7.00000000']);
+    unset($this->dolibarr->invoices['15']['status']);
+    $this->dolibarr->invoices['15'] += $status;
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    $view = $tracer->view('1001');
+
+    expect($view['invoices'][0]['credit']['status'])->toBe('unknown')
+        ->and($view['invoices'][0]['credit']['credited_minor'])->toBeNull()
+        ->and($view['balance']['credited_minor'])->toBeNull();
+
+    // Without the unknown one, the issued credit note alone is the known credit.
+    unset($this->dolibarr->invoices['15']);
+    Carbon::setTestNow('2026-12-23 10:00:00');
+    $tracer->trace('1001');
+
+    expect($tracer->view('1001')['invoices'][0]['credit']['credited_minor'])->toBe(2000);
+})->with([
+    'no status' => [[]],
+    'an unknown status' => [['status' => '9']],
+    'an empty status' => [['status' => '']],
+]);

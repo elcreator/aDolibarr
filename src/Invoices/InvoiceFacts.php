@@ -84,8 +84,15 @@ final readonly class InvoiceFacts
         $creditRows = [];
 
         foreach ($creditNotes ?? [] as $note) {
-            // A draft or abandoned credit note lowers nothing.
-            if (!in_array((string) ($note['status'] ?? $note['statut'] ?? ''), ['1', '2'], true)) {
+            $noteStatus = (string) ($note['status'] ?? $note['statut'] ?? '');
+
+            // A draft or abandoned credit note lowers nothing; one of a status not known makes the sum unknown.
+            if (in_array($noteStatus, ['0', '3'], true)) {
+                continue;
+            }
+
+            if (!in_array($noteStatus, ['1', '2'], true)) {
+                $credited = false;
                 continue;
             }
 
