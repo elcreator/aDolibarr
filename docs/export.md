@@ -346,7 +346,8 @@ actions are refused, since the order of the same id there is another order.
 Credit notes are listed after the last id read, with `t.rowid` in `sqlfilters` and `sortfield=t.rowid`, so a run can go
 on there. If Dolibarr refuses that (a bad request, a denied one or a failed query), they are listed by page number in
 Dolibarr's default order (`t.rowid` ascending, from the 20.0.4 source), skipping the ones already read; a page
-identical to the one before it ends the list. If the page-number request fails too, the credit is unknown.
+that starts like the one before it means Dolibarr ignores the page number, so the rest is not known and neither is the
+credit. If the page-number request fails too, the credit is unknown.
 
 The requests of a ledger reader the site bound (`PostingReader`) count against `invoices.max_reads` like the reader's
 own. Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
