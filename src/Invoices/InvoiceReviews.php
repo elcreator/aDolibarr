@@ -81,6 +81,11 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             throw new ReviewException('The Dolibarr connection of the review is not active.');
         }
 
+        if ($tracer->environment() !== (string) $trace->environment) {
+            // The tracer reads the connection's current environment: its order of the same id is another order.
+            throw new ReviewException("The Dolibarr connection of the review now works in another environment than {$trace->environment}; the review stays open.");
+        }
+
         if ($action === self::LINK && $trace->review_code === InvoiceTracer::REVIEW_MISSING) {
             $after = $tracer->link((string) $trace->order_id, trim((string) ($inputs['invoice_id'] ?? '')), $actor, $reason);
         } elseif ($action === self::RECHECK) {

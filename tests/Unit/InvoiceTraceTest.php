@@ -335,6 +335,26 @@ it('refuses a decision on a review shown before it changed', function () {
         ->and($reviews->open(1)[0]->id)->not->toBe($old);
 });
 
+it('refuses an action on a review once its connection works in another environment', function () {
+    adolibarrInvoiceExport('1001', '2');
+    adolibarrInvoiceExport('1001', '2', ADOLIBARR_INV_CONN, 'test');
+    $this->dolibarr->order('2', []);
+    $this->dolibarr->invoice('13', '100.00000000', [], '100.00000000');
+    adolibarrTracer($this->dolibarr)->trace('1001');
+    // The connection switched from live to test while the live review is open.
+    $reviews = new InvoiceReviews(new InvoiceStore(), fn () => adolibarrTracer($this->dolibarr, environment: 'test'));
+    $id = $reviews->open(1)[0]->id;
+    $this->dolibarr->requests = [];
+
+    expect(adolibarrCaught(fn () => $reviews->resolveWith($id, 'recheck', 'manager:5', ''))->getMessage())->toContain('another environment')
+        ->and(adolibarrCaught(fn () => $reviews->resolveWithInputs($id, 'link', 'manager:5', '', ['invoice_id' => '13']))->getMessage())->toContain('another environment')
+        ->and($this->dolibarr->requests)->toBe([])
+        ->and(DB::table(InvoiceStore::TRACES)->where('environment', 'live')->first())->review_code->toBe(InvoiceTracer::REVIEW_MISSING)->decided_by->toBeNull()
+        ->and(DB::table(InvoiceStore::TRACES)->where('environment', 'test')->value('decided_by'))->toBeNull()
+        ->and(DB::table(InvoiceStore::LINKS)->count())->toBe(0)
+        ->and($reviews->find($id))->not->toBeNull();
+});
+
 it('flags a Dolibarr invoice of an order aFina gave to another service', function () {
     adolibarrInvoiceExport('1001', '2');
     adolibarrInvoiceExport('1002', '3');

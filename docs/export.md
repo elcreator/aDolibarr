@@ -338,7 +338,8 @@ only an action closes them, and the actor, the action and the reason are kept wi
 | `INVOICE_OTHER_ISSUER` | aFina gave the order's documents to another service (see aFina's [one invoicing service per order](https://github.com/elcreator/aFina/blob/main/docs/document-issuers.md)), and Dolibarr has an invoice of it too. | *Read Dolibarr again* after the accountant cancelled one of the two invoices, or after the order was given to another service in aFina. |
 
 A review closes only when a fresh reading shows the cause gone. When it is still there, the action says so and the
-review stays open.
+review stays open. A review keeps the environment it was opened in: once its connection works in another one, both
+actions are refused, since the order of the same id there is another order.
 
 ### Creating invoices
 

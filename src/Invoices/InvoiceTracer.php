@@ -267,6 +267,12 @@ final class InvoiceTracer
         }
     }
 
+    /** The environment the tracer reads: its connection's at the time it was made. */
+    public function environment(): string
+    {
+        return $this->scope->environment;
+    }
+
     /** @return array<string, mixed>|null the order's invoices as stored, see InvoiceStore::view() */
     public function view(string $orderId): ?array
     {
