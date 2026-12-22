@@ -17,6 +17,7 @@ use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Review\ReviewException;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Follows an exported order into Dolibarr's invoicing: which invoices Dolibarr links to it, and for each the invoice,
@@ -204,7 +205,12 @@ final class InvoiceTracer
         }
 
         if ($linked !== null) {
-            $this->store->unlink($connection, $environment, $orderId, $linked);
+            // The binding goes with the link, so that aFina's reverse lookup and money ledger no longer see the order on it.
+            DB::transaction(function () use ($connection, $environment, $orderId, $linked) {
+                foreach ($this->store->unlink($connection, $environment, $orderId, $linked) as $id) {
+                    $this->detach($this->binding($orderId, $id));
+                }
+            });
         }
 
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
@@ -290,6 +296,13 @@ final class InvoiceTracer
     public function binding(string $orderId, string $invoiceId): ReferenceQuery
     {
         return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
+    }
+
+    /** The kernel's repository has no detach yet: the one binding is deleted by its full local scope. */
+    private function detach(ReferenceQuery $q): void
+    {
+        DB::table('afina_external_refs')->where(['provider' => $q->provider, 'connection_id' => $q->connectionId, 'environment' => $q->environment,
+            'source' => $q->source, 'entity_type' => $q->entityType, 'local_type' => $q->localType, 'local_id' => $q->localId, 'role' => $q->role])->delete();
     }
 
     /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */

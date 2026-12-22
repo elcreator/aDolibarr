@@ -81,11 +81,22 @@ final class InvoiceStore
         return true;
     }
 
-    /** Marks the rows of invoices Dolibarr no longer links to the order; manual links stay. */
-    public function unlink(string $connectionId, string $environment, string $orderId, array $keep): void
+    /**
+     * Marks the rows of invoices Dolibarr no longer links to the order; manual links stay.
+     *
+     * @return list<string> the invoice ids it marked
+     */
+    public function unlink(string $connectionId, string $environment, string $orderId, array $keep): array
     {
-        DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId, 'link' => 'linked'])
-            ->whereNotIn('invoice_id', $keep === [] ? [''] : $keep)->update(['link' => 'unlinked', 'changed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+        $query = DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId, 'link' => 'linked'])
+            ->whereNotIn('invoice_id', $keep === [] ? [''] : $keep);
+        $ids = array_map('strval', (clone $query)->pluck('invoice_id')->all());
+
+        if ($ids !== []) {
+            $query->update(['link' => 'unlinked', 'changed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+        }
+
+        return $ids;
     }
 
     /**
