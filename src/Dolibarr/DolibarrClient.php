@@ -23,6 +23,8 @@ final class DolibarrClient
 
     /** @var \Closure(int): void */
     private \Closure $sleep;
+    /** @var \Closure(): void|null runs before every request of a counting copy; it throws to stop the request */
+    private ?\Closure $beforeRequest = null;
 
     /** @param ?callable(int): void $sleep microsecond sleeper, replaceable in tests */
     public function __construct(
@@ -36,6 +38,15 @@ final class DolibarrClient
         };
     }
 
+    /** A copy that calls `$before` ahead of every request it sends, so a bound can stop what a third-party reader asks. */
+    public function counting(\Closure $before): self
+    {
+        $copy = clone $this;
+        $copy->beforeRequest = $before;
+
+        return $copy;
+    }
+
     /** @param array<string, scalar|null> $query */
     public function get(string $path, array $query = []): DolibarrResponse
     {
@@ -45,6 +56,10 @@ final class DolibarrClient
     /** @param array<string, scalar|null> $query */
     public function request(string $method, string $path, array $query = [], ?array $json = null): DolibarrResponse
     {
+        if ($this->beforeRequest !== null) {
+            ($this->beforeRequest)();
+        }
+
         $method = strtoupper($method);
         $url = $this->settings->apiBase() . '/' . ltrim($path, '/');
         $attempts = $method === 'GET' ? $this->settings->readRetries + 1 : 1;
