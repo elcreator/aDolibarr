@@ -96,6 +96,21 @@ return [
         'overlap_hours' => 14,
     ],
 
+    // Follows the invoices Dolibarr links to exported orders, with adolibarr:recheck. Only GET requests.
+    'invoices' => [
+        'trace' => true,
+        // Bounds of one run per connection: orders traced, and requests (an order, then each invoice, its payments and
+        // its credit notes).
+        'max_orders' => 20,
+        'max_reads' => 80,
+        // An order is read again after so many hours; one whose invoices are all paid or abandoned after stale_days.
+        'interval_hours' => 24,
+        'stale_days' => 7,
+        // Let aDolibarr create invoices in Dolibarr for orders aFina gives to Dolibarr. aDolibarr has no such code
+        // yet, so nothing is created either way; an order of another service never is.
+        'create' => false,
+    ],
+
     'tax' => [
         // Shop prices include tax.
         'prices_include_tax' => true,

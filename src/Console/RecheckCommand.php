@@ -4,6 +4,8 @@ namespace Elcreator\aDolibarr\Console;
 
 use Elcreator\aDolibarr\aDolibarrServiceProvider;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
+use Elcreator\aDolibarr\Invoices\InvoiceStore;
+use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\KernelSupport;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
@@ -54,8 +56,11 @@ class RecheckCommand extends Command
             $label = "[adolibarr:recheck] {$connection->accountKey()} {$connection->environment()}: ";
 
             try {
-                $orders = OrderReconciliation::make($app, OrderAccess::forConnection($connection, $app, $config));
+                $until = hrtime(true) + max(1, (int) ($config['recheck']['max_seconds'] ?? 45)) * 1_000_000_000;
+                $access = OrderAccess::forConnection($connection, $app, $config);
+                $orders = OrderReconciliation::make($app, $access);
                 $failed = !($orderId !== '' ? $this->order($orders, $orderId, $label) : $this->poll($orders, (array) ($config['recheck'] ?? []), $label)) || $failed;
+                $failed = !$this->invoices(static fn () => InvoiceTracer::make($access, $app, $config), $orderId, $config, $label, $until) || $failed;
             } catch (\Throwable $e) {
                 // One connection that cannot be listed holds up no other; the next run goes on where this one stopped.
                 $failed = true;
@@ -84,6 +89,46 @@ class RecheckCommand extends Command
             . ($result->stopped === null ? '.' : "; stopped early ({$result->stopped}), the next run goes on."));
 
         return $result->stopped !== 'failing';
+    }
+
+    /**
+     * Follows the invoices of exported orders: one order now, or what is due within the `invoices` bounds and the time
+     * left of the connection's run.
+     *
+     * @param \Closure(): InvoiceTracer $tracer
+     * @param array<string, mixed> $config `cms.settings.aDolibarr`
+     */
+    private function invoices(\Closure $tracer, string $orderId, array $config, string $label, int $until): bool
+    {
+        $bounds = (array) ($config['invoices'] ?? []);
+
+        if (($bounds['trace'] ?? true) !== true || !InvoiceStore::installed()) {
+            return true;
+        }
+
+        $tracer = $tracer();
+
+        if ($orderId === '') {
+            $traced = $tracer->poll(max(1, (int) ($bounds['max_orders'] ?? 20)), max(4, (int) ($bounds['max_reads'] ?? 80)), static fn (): bool => hrtime(true) < $until);
+            $traced === 0 || $this->line($label . "invoices of {$traced} exported orders followed.");
+
+            return true;
+        }
+
+        try {
+            $trace = $tracer->trace($orderId);
+        } catch (\Throwable $e) {
+            $this->error($label . 'invoices not read: ' . SecretMask::redact($e->getMessage(), 300));
+
+            return false;
+        }
+
+        // An order without a completed export was reported by the comparison above.
+        $view = $trace === null ? null : $tracer->view($orderId);
+        $view === null || $this->line($label . "order {$orderId} invoices: {$view['state']}, " . count($view['invoices']) . ' found'
+            . ($view['review'] === null ? '.' : "; a person has to decide ({$view['review']})."));
+
+        return true;
     }
 
     private function order(OrderReconciliation $orders, string $orderId, string $label): bool

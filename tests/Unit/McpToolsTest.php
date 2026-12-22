@@ -559,3 +559,16 @@ it('shows the consumer paused while Dolibarr is down, in the status and as the o
     expect(ADolibarrTool::operations()->order($this->args + ['order' => '1008']))->toMatchArray(['state' => 'retrying', 'pause' => null])
         ->and(ADolibarrTool::operations()->status($this->args)['consumer']['pause']['paused'])->toBeFalse();
 });
+
+it('shows the stored invoices of an order and why aDolibarr creates none, without a request', function () {
+    $scope = SyncScope::forConnection($this->connection, []);
+    $order = fn () => ADolibarrTool::operations()->order($this->args + ['order' => '1001', 'remote' => false]);
+
+    expect($order()['invoices'])->toBeNull();
+
+    Elcreator\aDolibarr\Invoices\InvoiceStore::seed($scope->connectionId, $scope->environment, '1001', '2', 'scommerce');
+    $invoices = $order()['invoices'];
+
+    expect($invoices)->toMatchArray(['state' => 'pending', 'invoices' => [], 'balance' => null, 'review' => null])
+        ->and($invoices['creation_refused'])->toBe(['capability', 'configuration', 'issuer_unknown']);
+});

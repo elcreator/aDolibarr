@@ -5,6 +5,9 @@ namespace Elcreator\aDolibarr;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Connection\Liveness;
 use Elcreator\aDolibarr\Console\RecheckCommand;
+use Elcreator\aDolibarr\Invoices\InvoiceReviews;
+use Elcreator\aDolibarr\Invoices\InvoiceStore;
+use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
@@ -27,6 +30,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Reconciliation\ReconciliationSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Review\ReviewSources;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Client\Factory;
@@ -106,6 +110,21 @@ class aDolibarrServiceProvider extends ServiceProvider
             $compare($this->app->make(ReconciliationSources::class), $this->app);
         } else {
             $this->app->afterResolving(ReconciliationSources::class, $compare);
+        }
+
+        // The invoice reviews: a missing link to an invoice, or an invoice of an order another service issues for.
+        $reviews = static function (ReviewSources $sources, Container $app): void {
+            if ($sources->get(InvoiceReviews::KEY) === null) {
+                $sources->add(new InvoiceReviews(new InvoiceStore(), static fn (string $connectionId) => InvoiceTracer::make(
+                    OrderAccess::of($connectionId, $app, (array) $app['config']->get('cms.settings.' . self::NAME)), $app, (array) $app['config']->get('cms.settings.' . self::NAME)),
+                    $app->bound('translator') ? $app->make('translator') : null));
+            }
+        };
+
+        if ($this->app->resolved(ReviewSources::class)) {
+            $reviews($this->app->make(ReviewSources::class), $this->app);
+        } else {
+            $this->app->afterResolving(ReviewSources::class, $reviews);
         }
     }
 
@@ -192,6 +211,7 @@ class aDolibarrServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
 
         if (!$this->enabled()) {
             return;

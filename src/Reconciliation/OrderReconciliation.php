@@ -4,6 +4,7 @@ namespace Elcreator\aDolibarr\Reconciliation;
 
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Sync\SyncFailure;
@@ -75,6 +76,8 @@ final class OrderReconciliation
      */
     public function exported(ExternalReference $reference, array $returned): void
     {
+        $this->quietly(fn () => InvoiceStore::seed($this->access->scope->connectionId, $this->access->scope->environment, $reference->local->localId,
+            $reference->externalId, (string) ($reference->metadata['commerce_source'] ?? '')));
         $this->quietly(function () use ($reference, $returned): void {
             $meta = (array) $reference->metadata;
             $lines = is_array($returned['lines'] ?? null) ? $returned['lines'] : null;

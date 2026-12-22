@@ -12,6 +12,9 @@ use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\LineBaseline;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
+use Elcreator\aDolibarr\Invoices\InvoiceGate;
+use Elcreator\aDolibarr\Invoices\InvoiceStore;
+use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
@@ -258,6 +261,7 @@ final class Operations
             'dolibarr' => $remote,
             'line_check' => $lineCheck,
             'reconciliation' => $this->reconciliation($connection)?->view($orderId),
+            'invoices' => $this->invoices($connection, $orderId, (string) ($binding?->metadata['commerce_source'] ?? '')),
             'deliveries' => $deliveries,
         ];
     }
@@ -805,6 +809,24 @@ final class Operations
     {
         return new AdminFailure('adolibarr.dolibarr_error', "Dolibarr refused the lookup ({$e->errorCode}).", 502,
             ['dolibarr_code' => $e->errorCode, 'remedy' => self::remedy($e->errorCode)]);
+    }
+
+    /**
+     * The invoices found for the order as stored (no request), and why aDolibarr would not create one: it never does
+     * for an order aFina gave to another service. null before the first trace.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function invoices(Connection $connection, string $orderId, string $source): ?array
+    {
+        if (!InvoiceStore::installed()) {
+            return null;
+        }
+
+        $view = (new InvoiceStore())->view($connection->id(), $connection->environment(), $orderId);
+        $gate = new InvoiceGate(($this->config()['invoices']['create'] ?? false) === true, InvoiceTracer::issuer($this->app));
+
+        return $view === null ? null : $view + ['creation_refused' => $gate->refusals($connection->environment(), $source, $orderId)];
     }
 
     /** null on an aFina without reconciliation. */

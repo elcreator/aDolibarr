@@ -43,6 +43,8 @@ function adolibarrBoot(): Container
 
     $files = glob(ADOLIBARR_AFINA_PATH . '/database/migrations/*.php') ?: [];
     sort($files);
+    // The package's own tables after the kernel's.
+    $files = array_merge($files, glob(adolibarrPath('database/migrations/*.php')) ?: []);
     // Each require of a migration declares a new anonymous class that is never freed: load each once.
     static $migrations = [];
 

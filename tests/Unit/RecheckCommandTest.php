@@ -137,10 +137,12 @@ it('keeps the live and the test environment of one account apart', function () {
 it('reads one order on request and says what came of it', function () {
     $acme = ($this->connect)('acme');
 
-    expect(($this->run)(['connection' => $acme->id, '--order' => '1001']))->toBe([0, '[adolibarr:recheck] acme live: order 1001: unchanged.']);
+    $invoices = PHP_EOL . '[adolibarr:recheck] acme live: order 1001 invoices: pending, 0 found.';
+
+    expect(($this->run)(['connection' => $acme->id, '--order' => '1001']))->toBe([0, '[adolibarr:recheck] acme live: order 1001: unchanged.' . $invoices]);
 
     $acme->dolibarr->cancelled = true;
-    expect(($this->run)(['--order' => '1001']))->toBe([0, '[adolibarr:recheck] acme live: order 1001: external_only; a person has to decide (RECONCILE_EXTERNAL_CHANGE).']);
+    expect(($this->run)(['--order' => '1001']))->toBe([0, '[adolibarr:recheck] acme live: order 1001: external_only; a person has to decide (RECONCILE_EXTERNAL_CHANGE).' . $invoices]);
 
     $acme->list->read = fn () => AdolibarrOrderList::error(403);
     [$code, $output] = ($this->run)(['--order' => '1001']);
