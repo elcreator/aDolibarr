@@ -672,3 +672,18 @@ it('gives a list row and the order read by its id the same revision, and another
     $order['lines'][0]['vat_src_code'] = 'X';
     expect(OrderFields::revision($order))->not->toBe($revision);
 });
+
+it('makes each completed export known to the invoice trace, and an older export once it is read', function () {
+    ($this->export)();
+
+    expect(DB::table(Elcreator\aDolibarr\Invoices\InvoiceStore::TRACES)->get(['order_id', 'dolibarr_order_id', 'commerce_source', 'state'])->map(fn ($r) => (array) $r)->all())
+        ->toBe([['order_id' => '1001', 'dolibarr_order_id' => '2', 'commerce_source' => 'scommerce', 'state' => 'pending']]);
+
+    // An export from before the trace: the reconciliation's reading makes it known.
+    DB::table(Elcreator\aDolibarr\Invoices\InvoiceStore::TRACES)->delete();
+    ($this->old)();
+    $this->list->listed = false;
+    ($this->poll)();
+
+    expect(DB::table(Elcreator\aDolibarr\Invoices\InvoiceStore::TRACES)->pluck('dolibarr_order_id', 'order_id')->all())->toBe(['1001' => '2']);
+});

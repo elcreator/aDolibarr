@@ -161,6 +161,21 @@ bounds apply to each connection.
 | `recheck.stale_days` | int, `7` | An order is read after so many days although Dolibarr listed no change of it. `0`: never. |
 | `recheck.overlap_hours` | int, `14` | How far each list goes back before the last one. It covers the time zone of Dolibarr's database, which the API does not tell; do not go below 13. |
 
+### Invoice keys
+
+How `adolibarr:recheck` follows the invoices of exported orders ([Invoices and payments](export.md#invoices-and-payments)).
+The bounds apply to each connection; `recheck.max_seconds` bounds this step too.
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `invoices.trace` | bool, `true` | Follow the invoices Dolibarr links to exported orders. Only GET requests. |
+| `invoices.max_orders` | int, `20` | Orders traced in one run. |
+| `invoices.max_reads` | int, `80` | Requests in one run: the order, then for each invoice the invoice, its payments and its credit notes. |
+| `invoices.interval_hours` | int, `24` | An order is read again after so many hours. |
+| `invoices.stale_days` | int, `7` | An order whose invoices are all paid or abandoned is read again after so many days. |
+| `invoices.report_money` | bool, `false` | Report the payments and credit notes of the invoices to aFina's money ledger (aFina 0.1.82 or later). See [Money in the ledger](export.md#money-in-the-ledger) before you switch it on. |
+| `invoices.create` | bool, `false` | Let aDolibarr create invoices in Dolibarr. aDolibarr has no such code yet, so nothing is created either way. |
+
 ### Order export keys
 
 The `sales_order.*` keys can also be set per connection. What each one does is in [Order export](export.md).

@@ -88,6 +88,11 @@ function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $con
 {
     (new ExternalReferenceRepository())->attach(new ReferenceBinding((new SyncScope($connection, $environment))->reference(OrderExporter::ENTITY, 'order', $orderId), $dolibarrId,
         $meta + ['state' => 'validated', 'verified' => true, 'ref' => 'CO-' . $dolibarrId, 'commerce_source' => 'scommerce']));
+
+    // As the export does once it completes.
+    if (($meta['verified'] ?? true) === true) {
+        InvoiceStore::seed($connection, $environment, $orderId, $dolibarrId, 'scommerce');
+    }
 }
 
 function adolibarrTracer(AdolibarrFakeInvoices $dolibarr, ?Closure $issuer = null, ?PostingReader $posting = null, ?MoneyReporter $money = null,
@@ -342,13 +347,14 @@ it('keeps connections and environments apart', function () {
 
     adolibarrTracer($this->dolibarr)->trace('1001');
 
-    expect(adolibarrTracer($this->dolibarr, connection: $other)->view('1001'))->toBeNull()
-        ->and(adolibarrTracer($this->dolibarr, environment: 'test')->view('1001'))->toBeNull()
+    expect(adolibarrTracer($this->dolibarr, connection: $other)->view('1001'))->toMatchArray(['state' => 'pending', 'invoices' => [], 'balance' => null])
+        ->and(adolibarrTracer($this->dolibarr, environment: 'test')->view('1001'))->toMatchArray(['state' => 'pending', 'invoices' => []])
+        ->and(adolibarrTracer($this->dolibarr)->view('1001')['invoices'])->toHaveCount(1)
         ->and(adolibarrTracer($this->dolibarr, connection: $other)->trace('9999'))->toBeNull()
         ->and((new ExternalReferenceRepository())->reverse(new ExternalIdentity('dolibarr', 'invoice', '10', $other, 'live')))->toBe([]);
 });
 
-it('polls due and untraced exports within its bounds, and leaves unfinished exports pending without a request', function () {
+it('polls the seeded exports that are due within its bounds', function () {
     adolibarrInvoiceExport('1001', '2');
     adolibarrInvoiceExport('1002', '3');
     adolibarrInvoiceExport('1003', '4', meta: ['state' => 'created', 'verified' => false]);
@@ -361,16 +367,22 @@ it('polls due and untraced exports within its bounds, and leaves unfinished expo
     // One order's reading takes 4 requests: the bound stops before the next order.
     expect($tracer->poll(10, 4))->toBe(1)
         ->and($this->dolibarr->requests)->toBe(['orders/2', 'invoices/10', 'invoices/10/payments', 'invoices'])
-        ->and($tracer->poll(10, 100))->toBe(2)
-        ->and(DB::table(InvoiceStore::TRACES)->orderBy('order_id')->pluck('state')->all())->toBe(['linked', 'pending', 'pending'])
-        ->and(array_filter($this->dolibarr->requests, static fn ($p) => $p === 'orders/4'))->toBe([]);
+        ->and($tracer->poll(10, 100))->toBe(1)
+        ->and(DB::table(InvoiceStore::TRACES)->orderBy('order_id')->pluck('state', 'order_id')->all())->toBe(['1001' => 'linked', '1002' => 'pending']);
 
     // Nothing is due until its time: a paid and settled invoice after stale_days, the rest after interval_hours.
     $this->dolibarr->requests = [];
     expect($tracer->poll(10, 100))->toBe(0);
     Carbon::setTestNow('2026-12-23 10:00:01');
-    expect($tracer->poll(10, 100))->toBe(2)
-        ->and(in_array('orders/2', $this->dolibarr->requests, true))->toBeFalse();
+    expect($tracer->poll(10, 100))->toBe(1)
+        ->and($this->dolibarr->requests)->toBe(['orders/3']);
+
+    // A seed again changes nothing, and an unfinished export is traced as pending without a request.
+    InvoiceStore::seed(ADOLIBARR_INV_CONN, 'live', '1001', '2', 'scommerce');
+    $this->dolibarr->requests = [];
+    expect(DB::table(InvoiceStore::TRACES)->where('order_id', '1001')->value('state'))->toBe('linked')
+        ->and($tracer->trace('1003')->state)->toBe(InvoiceTracer::PENDING)
+        ->and($this->dolibarr->requests)->toBe([]);
 });
 
 it('never lets aDolibarr create an invoice: capability, configuration and the issuer of the order all have to allow it', function () {

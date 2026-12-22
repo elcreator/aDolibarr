@@ -106,7 +106,7 @@ class RecheckCommand extends Command
         if ($orderId === '') {
             $until = hrtime(true) + max(1, (int) ($config['recheck']['max_seconds'] ?? 45)) * 1_000_000_000;
             $traced = $tracer->poll(max(1, (int) ($bounds['max_orders'] ?? 20)), max(1, (int) ($bounds['max_reads'] ?? 80)), static fn (): bool => hrtime(true) < $until);
-            $this->line($label . "invoices of {$traced} exported orders followed.");
+            $traced === 0 || $this->line($label . "invoices of {$traced} exported orders followed.");
 
             return true;
         }
@@ -119,8 +119,9 @@ class RecheckCommand extends Command
             return false;
         }
 
+        // An order without a completed export was reported by the comparison above.
         $view = $trace === null ? null : $tracer->view($orderId);
-        $this->line($label . "order {$orderId} invoices: " . ($view === null ? 'no completed export.' : $view['state'] . ', ' . count($view['invoices']) . ' found'
+        $view === null || $this->line($label . "order {$orderId} invoices: {$view['state']}, " . count($view['invoices']) . ' found'
             . ($view['review'] === null ? '.' : "; a person has to decide ({$view['review']})."));
 
         return true;

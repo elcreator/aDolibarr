@@ -265,4 +265,104 @@ found; an export whose delivery aFina has already pruned is found only up to 500
 - An order moved to another Multicompany entity looks deleted to a key that cannot see that entity.
 - Dolibarr has no conditional write, so a change made in the moment between the last reading and the
   cancellation is not noticed before it. The next reading reports it.
-- Invoices, payments and stock movements in Dolibarr are not read.
+- Stock movements in Dolibarr are not read. Invoices and payments are followed apart, see [Invoices and payments](#invoices-and-payments).
+
+## Invoices and payments
+
+aDolibarr creates no invoice. The accountant invoices the exported order in Dolibarr, by hand or with Dolibarr's own
+tools, and aDolibarr follows what Dolibarr shows. `adolibarr:recheck` reads the orders that are due after the order
+comparison above, within `invoices.max_orders`, `invoices.max_reads` and `recheck.max_seconds` ([Invoice
+keys](configuration.md#invoice-keys)). It only reads Dolibarr. To read one order now:
+
+```sh
+php artisan adolibarr:recheck main --order=1001
+```
+
+An export is followed from the moment it completes; an export from an older aDolibarr from the moment the order
+comparison reads it. An order is read again after `invoices.interval_hours`, and one whose invoices are all paid or
+abandoned after `invoices.stale_days`.
+
+### What is read
+
+| Read | Request | What is kept |
+| --- | --- | --- |
+| The invoices of the order | `GET orders/{id}`, its `linkedObjectsIds.facture` and `billed` | each invoice the order is linked to (Dolibarr's *Linked objects*) |
+| Each invoice | `GET invoices/{id}` | ref, type, status (draft, validated, paid, abandoned), dates, total, `remaintopay`, and how many orders `linkedObjectsIds.commande` lists |
+| Its payments | `GET invoices/{id}/payments` | each allocation to the invoice: payment ref, amount, date, payment type |
+| Its credit notes | `GET invoices?sqlfilters=(t.fk_facture_source:=:{id}) and (t.type:=:2)` | each validated credit note: id, ref, amount, date |
+| Its posting | a `PostingReader` the site binds | posted or not posted, and when |
+
+Each part has its own status, with the ids and dates Dolibarr gave:
+
+| Part | Statuses |
+| --- | --- |
+| Invoice | `draft`, `validated`, `paid`, `abandoned`; `gone` when Dolibarr has it no more |
+| Payment allocation | `none`, `partial`, `paid` |
+| Credit | `none`, `partial`, `full` |
+| Posting | `posted`, `not_posted`; `unsupported` without a reader; `unknown` when the reader fails |
+| Order | `pending` (not invoiced yet, or the export has not finished), `linked`, `missing_link`, `other_issuer` |
+
+A part Dolibarr does not give, or gives in a shape aDolibarr does not expect, is `unknown`, never zero. An invoice in
+another currency than Dolibarr's main one (a multicurrency rate other than 1) has unknown amounts, since its totals are
+in the main currency. When the payment or credit note list cannot be read, the list of the last reading that could see
+it is kept with the status `unknown`.
+
+Two orders on one invoice (a consolidated invoice) and one order on several invoices (partial invoices) are both
+followed: each invoice is bound to each of its orders in aFina's references (entity `invoice`, the invoice id as the
+role), so aFina's [money ledger](https://github.com/elcreator/aFina/blob/main/docs/external-money.md) sees the binding.
+An order's own balance (`invoiced_minor`, `paid_minor`, `credited_minor`, `remaining_minor`) is the sum of its invoices,
+and `null` when one of them is shared with another order, since Dolibarr does not say which part is whose.
+
+`adolibarr.order` ([MCP tools](mcp.md)) shows the stored result under `invoices`, without a request.
+
+### Posting to the ledger
+
+Dolibarr 20.0's REST API has no read of its general ledger (`llx_accounting_bookkeeping`); this is assumed and not
+verified against the API explorer of every installation. The posting status is therefore `unsupported` until the site
+binds an `Elcreator\aDolibarr\Invoices\PostingReader` in the container, for example for a module of its own that
+exposes the ledger. A reader that fails makes it `unknown` for that reading.
+
+### Reviews
+
+Two cases wait in aFina's Reviews tab under *Dolibarr invoices of exported orders*. Resolve and Dismiss are refused:
+only an action closes them, and the actor, the action and the reason are kept with the order's trace.
+
+| Code | What it means | Actions |
+| --- | --- | --- |
+| `INVOICE_LINK_MISSING` | Dolibarr says the order is invoiced (`billed`), but links no invoice to it. | *Read Dolibarr again* after the accountant linked the invoice to the order in Dolibarr. *Link an invoice* with its id: aDolibarr links it once Dolibarr shows an issued invoice (not a draft, not a credit note) of the order's thirdparty, and keeps that link. |
+| `INVOICE_OTHER_ISSUER` | aFina gave the order's documents to another service (see aFina's [one invoicing service per order](https://github.com/elcreator/aFina/blob/main/docs/document-issuers.md)), and Dolibarr has an invoice of it too. | *Read Dolibarr again* after the accountant cancelled one of the two invoices, or after the order was given to another service in aFina. |
+
+A review closes only when a fresh reading shows the cause gone. When it is still there, the action says so and the
+review stays open.
+
+### Creating invoices
+
+aDolibarr creates an invoice only when the package can (it cannot yet), the connection allows it (`invoices.create`) and
+aFina gave the order's documents to Dolibarr. An order aFina gave to another service, or to nobody yet, never gets one,
+so aDolibarr never makes a competing invoice. `adolibarr.order` lists what stands in the way under
+`invoices.creation_refused`: `capability`, `configuration`, `issuer_unknown` or `issuer:<service>`.
+
+### Money in the ledger
+
+With `invoices.report_money` on (aFina 0.1.82 or later), each payment allocation and each validated credit note of a
+followed invoice is reported to aFina's money ledger with the source `dolibarr`: kind `payment` with the payment ref
+as its id, or kind `credit` with the credit note id, and the invoice id as the allocation. The candidates are the
+orders bound to the invoice, each with its shop total as what it owes. aFina adopts each once or asks a person
+([Money recorded in an accounting service](https://github.com/elcreator/aFina/blob/main/docs/external-money.md)).
+A payment without a ref is not reported. A payment or credit note that a complete reading no longer lists is withdrawn
+(`deallocated` or `reversed`); an unreadable list withdraws nothing.
+
+It is off by default. aDolibarr exports only orders the shop has been paid for, so a payment the accountant books in
+Dolibarr is mostly the shop's own money again: the ledger then shows it as `EXTERNAL_MONEY_EXCESS` for a person to
+decline. Switch it on where customers also pay into Dolibarr directly. aDolibarr exports no payment to Dolibarr, so
+there is nothing of its own to tell apart from such a payment.
+
+### What is not covered
+
+- The field names above are those of Dolibarr 20.0 as assumed from its source, not recorded against a live instance:
+  check them in the API explorer of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
+- An invoice that Dolibarr no longer links to the order is marked `unlinked`; its binding in aFina's references stays,
+  since aFina has no call to remove one.
+- A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not
+  told apart: the credit status counts the credit notes made out against the invoice.
+- aDolibarr records no Dolibarr invoice in aFina's document registry.

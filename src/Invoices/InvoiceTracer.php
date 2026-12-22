@@ -103,7 +103,7 @@ final class InvoiceTracer
     }
 
     /**
-     * Traces the orders that are due, then exported orders never traced, until a bound is reached.
+     * Traces the orders that are due, until a bound is reached. An exported order is due from its seed on.
      *
      * @param \Closure(): bool|null $goOn false stops before the next order
      * @return int orders traced
@@ -112,7 +112,6 @@ final class InvoiceTracer
     {
         $done = 0;
         $orders = $this->store->due($this->scope->connectionId, $this->scope->environment, $maxOrders);
-        $orders = array_merge($orders, $this->store->untraced($this->scope->connectionId, $this->scope->environment, max(0, $maxOrders - count($orders))));
 
         foreach ($orders as $orderId) {
             if ($this->reader->requests >= $maxRequests || ($goOn !== null && !$goOn())) {
@@ -258,50 +257,10 @@ final class InvoiceTracer
         }
     }
 
-    /**
-     * The order's invoices as stored. The order's own balance is null when an invoice is shared with another order
-     * (its share is not known) or a part is unknown.
-     *
-     * @return array<string, mixed>|null
-     */
+    /** @return array<string, mixed>|null the order's invoices as stored, see InvoiceStore::view() */
     public function view(string $orderId): ?array
     {
-        $trace = $this->store->trace($this->scope->connectionId, $this->scope->environment, $orderId);
-
-        if ($trace === null) {
-            return null;
-        }
-
-        $invoices = [];
-        $sums = ['invoiced_minor' => 0, 'paid_minor' => 0, 'credited_minor' => 0, 'remaining_minor' => 0];
-        $currency = null;
-
-        foreach ($this->store->links($this->scope->connectionId, $this->scope->environment, $orderId) as $row) {
-            if ($row->link === 'unlinked' || $row->invoice_status === 'gone') {
-                continue;
-            }
-
-            $invoices[] = [
-                'id' => $row->invoice_id, 'ref' => $row->invoice_ref, 'link' => $row->link, 'status' => $row->invoice_status, 'currency' => $row->currency,
-                'issued_at' => $row->issued_at, 'validated_at' => $row->validated_at, 'total_minor' => self::int($row->total_minor),
-                'payment' => ['status' => $row->payment_status, 'paid_minor' => self::int($row->paid_minor), 'payments' => json_decode((string) $row->payments, true) ?: []],
-                'credit' => ['status' => $row->credit_status, 'credited_minor' => self::int($row->credited_minor), 'credit_notes' => json_decode((string) $row->credits, true) ?: []],
-                'remaining_minor' => self::int($row->remaining_minor),
-                'posting' => ['status' => $row->posting_status, 'posted_at' => $row->posted_at, 'reason' => $row->posting_reason],
-                'orders_on_invoice' => (int) $row->orders_on_invoice,
-            ];
-            $shared = (int) $row->orders_on_invoice !== 1;
-            $currency ??= $row->currency;
-
-            foreach (['invoiced_minor' => 'total_minor', 'paid_minor' => 'paid_minor', 'credited_minor' => 'credited_minor', 'remaining_minor' => 'remaining_minor'] as $sum => $column) {
-                $sums[$sum] = $sums[$sum] === null || $shared || $row->{$column} === null || $row->currency !== $currency ? null : $sums[$sum] + (int) $row->{$column};
-            }
-        }
-
-        return [
-            'state' => $trace->state, 'dolibarr_order_id' => $trace->dolibarr_order_id, 'checked_at' => $trace->checked_at, 'review' => $trace->review_code,
-            'currency' => $currency, 'balance' => $invoices === [] ? null : $sums, 'invoices' => $invoices,
-        ];
+        return $this->store->view($this->scope->connectionId, $this->scope->environment, $orderId);
     }
 
     /** The order's local identity for its binding to one invoice. */
@@ -330,10 +289,5 @@ final class InvoiceTracer
     private function next(bool $settled): Carbon
     {
         return $settled ? Carbon::now()->addDays(max(1, $this->staleDays)) : Carbon::now()->addHours(max(1, $this->intervalHours));
-    }
-
-    private static function int(mixed $value): ?int
-    {
-        return $value === null ? null : (int) $value;
     }
 }

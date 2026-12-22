@@ -11,10 +11,13 @@ final class InvoiceStore
     public const TRACES = 'adolibarr_invoice_traces';
     public const LINKS = 'adolibarr_invoice_links';
 
+    private static bool $installed = false;
+
     public static function installed(): bool
     {
         try {
-            return DB::getSchemaBuilder()->hasTable(self::TRACES);
+            // Once there, the table stays: only a missing one is asked again.
+            return self::$installed = self::$installed || DB::getSchemaBuilder()->hasTable(self::TRACES);
         } catch (\Throwable) {
             return false;
         }
@@ -86,19 +89,18 @@ final class InvoiceStore
     }
 
     /**
-     * Exported orders of the connection that have no trace yet. Reads aFina's references table, where the export keeps
-     * the Dolibarr order of each shop order (entity sales_order).
-     *
-     * @return list<string> shop order ids
+     * Makes an exported order known, so that its invoices are followed from the next run on. The export calls it when it
+     * completes, and the order reconciliation for every export it reads, older ones included. Repeats change nothing.
      */
-    public function untraced(string $connectionId, string $environment, int $limit): array
+    public static function seed(string $connectionId, string $environment, string $orderId, string $dolibarrOrderId, string $source): void
     {
-        return DB::table('afina_external_refs as r')
-            ->leftJoin(self::TRACES . ' as t', static fn ($join) => $join->on('t.connection_id', '=', 'r.connection_id')
-                ->on('t.environment', '=', 'r.environment')->on('t.order_id', '=', 'r.local_id'))
-            ->where(['r.provider' => 'dolibarr', 'r.entity_type' => 'sales_order', 'r.local_type' => 'order', 'r.role' => '',
-                'r.connection_id' => $connectionId, 'r.environment' => $environment])
-            ->whereNull('t.id')->orderBy('r.created_at')->orderBy('r.local_id')->limit($limit)->pluck('r.local_id')->map(static fn ($id) => (string) $id)->all();
+        if (!self::installed()) {
+            return;
+        }
+
+        $now = Carbon::now();
+        DB::table(self::TRACES)->insertOrIgnore(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId, 'commerce_source' => $source,
+            'dolibarr_order_id' => $dolibarrOrderId, 'state' => 'pending', 'created_at' => $now, 'updated_at' => $now]);
     }
 
     /** @return list<string> order ids of the connection whose trace is due */
@@ -125,5 +127,56 @@ final class InvoiceStore
         return DB::table(self::TRACES)->whereNotNull('review_code')
             ->when($code !== null, static fn ($q) => $q->where('review_code', $code))
             ->when($since !== null, static fn ($q) => $q->where('review_opened_at', '>=', Carbon::instance($since)));
+    }
+
+    /**
+     * The order's invoices as stored. The order's own balance is null when an invoice is shared with another order
+     * (its share is not known) or a part is unknown.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function view(string $connectionId, string $environment, string $orderId): ?array
+    {
+        $trace = $this->trace($connectionId, $environment, $orderId);
+
+        if ($trace === null) {
+            return null;
+        }
+
+        $invoices = [];
+        $sums = ['invoiced_minor' => 0, 'paid_minor' => 0, 'credited_minor' => 0, 'remaining_minor' => 0];
+        $currency = null;
+
+        foreach ($this->links($connectionId, $environment, $orderId) as $row) {
+            if ($row->link === 'unlinked' || $row->invoice_status === 'gone') {
+                continue;
+            }
+
+            $invoices[] = [
+                'id' => $row->invoice_id, 'ref' => $row->invoice_ref, 'link' => $row->link, 'status' => $row->invoice_status, 'currency' => $row->currency,
+                'issued_at' => $row->issued_at, 'validated_at' => $row->validated_at, 'total_minor' => self::int($row->total_minor),
+                'payment' => ['status' => $row->payment_status, 'paid_minor' => self::int($row->paid_minor), 'payments' => json_decode((string) $row->payments, true) ?: []],
+                'credit' => ['status' => $row->credit_status, 'credited_minor' => self::int($row->credited_minor), 'credit_notes' => json_decode((string) $row->credits, true) ?: []],
+                'remaining_minor' => self::int($row->remaining_minor),
+                'posting' => ['status' => $row->posting_status, 'posted_at' => $row->posted_at, 'reason' => $row->posting_reason],
+                'orders_on_invoice' => (int) $row->orders_on_invoice,
+            ];
+            $shared = (int) $row->orders_on_invoice !== 1;
+            $currency ??= $row->currency;
+
+            foreach (['invoiced_minor' => 'total_minor', 'paid_minor' => 'paid_minor', 'credited_minor' => 'credited_minor', 'remaining_minor' => 'remaining_minor'] as $sum => $column) {
+                $sums[$sum] = $sums[$sum] === null || $shared || $row->{$column} === null || $row->currency !== $currency ? null : $sums[$sum] + (int) $row->{$column};
+            }
+        }
+
+        return [
+            'state' => $trace->state, 'dolibarr_order_id' => $trace->dolibarr_order_id, 'checked_at' => $trace->checked_at, 'review' => $trace->review_code,
+            'currency' => $currency, 'balance' => $invoices === [] ? null : $sums, 'invoices' => $invoices,
+        ];
+    }
+
+    private static function int(mixed $value): ?int
+    {
+        return $value === null ? null : (int) $value;
     }
 }

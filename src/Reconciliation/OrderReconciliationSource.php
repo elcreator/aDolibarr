@@ -7,6 +7,7 @@ use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
+use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
 use Elcreator\aFina\Commerce\NotFoundException;
@@ -183,6 +184,8 @@ final class OrderReconciliationSource implements ReconciliationSource
         }
 
         $meta = (array) $reference->metadata;
+        // Every export the reconciliation reads, older ones included, has its invoices followed too.
+        InvoiceStore::seed($identity->connectionId, $identity->environment, $local->entityId, $reference->externalId, (string) ($meta['commerce_source'] ?? $local->source));
         $cancelled = ($meta['state'] ?? '') === 'cancelled' || $access->settings->cancelledInShop($order->status, $order->paymentStatus);
 
         return Observation::present(OrderFields::sent($meta, $this->lines[$identity->hash()] ?? null, $cancelled));
