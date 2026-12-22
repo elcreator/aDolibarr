@@ -81,4 +81,14 @@ return [
     'mapping_ref_found' => 'Enter the numeric Dolibarr id, not the ref or code: :type :id has the ref or code :ref.',
     'mapping_tax_rate' => 'A tax_rate value is a percent from 0 to 100, such as 20.',
     'mapping_tax_code' => 'A tax_code value is a percent, or JSON {"rate": 10, "vat_src_code": "RED"}.',
+
+    'invoice_reviews' => 'Dolibarr invoices of exported orders',
+    'invoice_review_missing' => 'Dolibarr says order :order is invoiced, but links no invoice to it',
+    'invoice_review_missing_remedy' => 'Ask the accountant to link the invoice to the order in Dolibarr (Link to: order), then read Dolibarr again. Or enter the id of the invoice: aDolibarr links it once Dolibarr shows an issued invoice of the same thirdparty.',
+    'invoice_review_other_issuer' => 'Dolibarr has an invoice of order :order, whose documents aFina gave to another service',
+    'invoice_review_other_issuer_remedy' => 'One sale needs one invoice. Decide with the accountant which one counts: cancel the other in its own service, or give the order to another service in aFina, then read Dolibarr again.',
+    'invoice_review_recheck' => 'Read Dolibarr again',
+    'invoice_review_link' => 'Link an invoice',
+    'invoice_review_invoice_id' => 'Dolibarr invoice id',
+    'invoice_review_invoice_id_help' => 'The number after id= in the address of the invoice in Dolibarr, not its ref.',
 ];

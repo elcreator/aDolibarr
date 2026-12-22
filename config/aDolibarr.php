@@ -96,6 +96,25 @@ return [
         'overlap_hours' => 14,
     ],
 
+    // Follows the invoices Dolibarr links to exported orders, with adolibarr:recheck. Only GET requests.
+    'invoices' => [
+        'trace' => true,
+        // Bounds of one run per connection: orders traced, and requests (an order, then each invoice, its payments and
+        // its credit notes).
+        'max_orders' => 20,
+        'max_reads' => 80,
+        // An order is read again after so many hours; one whose invoices are all paid or abandoned after stale_days.
+        'interval_hours' => 24,
+        'stale_days' => 7,
+        // Report the payments and credit notes of the invoices to aFina's money ledger (aFina 0.1.82 or later), which
+        // adopts each once or asks a person. Off by default: a payment the accountant books in Dolibarr is mostly the
+        // shop's own payment again, which the ledger shows as a review of money received twice.
+        'report_money' => false,
+        // Let aDolibarr create invoices in Dolibarr for orders aFina gives to Dolibarr. aDolibarr has no such code
+        // yet, so nothing is created either way; an order of another service never is.
+        'create' => false,
+    ],
+
     'tax' => [
         // Shop prices include tax.
         'prices_include_tax' => true,
