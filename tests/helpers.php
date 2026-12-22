@@ -120,3 +120,18 @@ function adolibarrCaught(callable $call): Throwable
 
     throw new RuntimeException('Expected an exception, none was thrown.');
 }
+
+/** The connection id the invoice tests run under. */
+const ADOLIBARR_INV_CONN = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e09';
+
+/** Binds an exported order to its Dolibarr id and seeds its invoice trace, as a completed export does. */
+function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $connection = ADOLIBARR_INV_CONN, string $environment = 'live', array $meta = []): void
+{
+    (new \Elcreator\aFina\References\ExternalReferenceRepository())->attach(new \Elcreator\aFina\References\ReferenceBinding((new \Elcreator\aDolibarr\Sync\SyncScope($connection, $environment))->reference(\Elcreator\aDolibarr\Orders\OrderExporter::ENTITY, 'order', $orderId), $dolibarrId,
+        $meta + ['state' => 'validated', 'verified' => true, 'ref' => 'CO-' . $dolibarrId, 'commerce_source' => 'scommerce']));
+
+    // As the export does once it completes.
+    if (($meta['verified'] ?? true) === true) {
+        \Elcreator\aDolibarr\Invoices\InvoiceStore::seed($connection, $environment, $orderId, $dolibarrId, 'scommerce');
+    }
+}

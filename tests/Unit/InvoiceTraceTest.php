@@ -22,8 +22,6 @@ use Illuminate\Support\Facades\DB;
 // Hand-written answers: Dolibarr cannot be made to refuse a filter, to fail on demand or to serve a ledger reader's own requests, so the fake stays
 // for those cases and for bounds. The shapes Dolibarr 20.0 gives are in InvoiceRecordedTest.php (recorded fixtures).
 
-const ADOLIBARR_INV_CONN = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e09';
-
 /** A Dolibarr that serves orders, invoices, payments and credit notes from arrays, and counts every request. */
 final class AdolibarrFakeInvoices
 {
@@ -108,17 +106,6 @@ final class AdolibarrFakeInvoices
         $this->invoices[$id] = $extra + ['id' => $id, 'ref' => 'FA2612-' . str_pad($id, 4, '0', STR_PAD_LEFT), 'type' => '0', 'socid' => '7', 'status' => (string) $status,
             'multicurrency_code' => 'EUR', 'multicurrency_tx' => '1.00000000', 'total_ttc' => $total, 'remaintopay' => $remain, 'date' => 1796515200,
             'date_validation' => 1796590063, 'linkedObjectsIds' => ['commande' => array_combine($orders, $orders)]];
-    }
-}
-
-function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $connection = ADOLIBARR_INV_CONN, string $environment = 'live', array $meta = []): void
-{
-    (new ExternalReferenceRepository())->attach(new ReferenceBinding((new SyncScope($connection, $environment))->reference(OrderExporter::ENTITY, 'order', $orderId), $dolibarrId,
-        $meta + ['state' => 'validated', 'verified' => true, 'ref' => 'CO-' . $dolibarrId, 'commerce_source' => 'scommerce']));
-
-    // As the export does once it completes.
-    if (($meta['verified'] ?? true) === true) {
-        InvoiceStore::seed($connection, $environment, $orderId, $dolibarrId, 'scommerce');
     }
 }
 

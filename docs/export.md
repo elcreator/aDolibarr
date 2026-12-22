@@ -356,8 +356,18 @@ so there is no export of its own to tell apart from a payment booked there.
 
 ### What is not covered
 
-- The field names above are those of Dolibarr 20.0 as assumed from its source, not recorded against a live instance
-  (only an order's empty `linkedObjectsIds`, `[]`, is in the recorded answers): check them in the API explorer of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
+- The field names above are those of Dolibarr 20.0 as assumed from its source, not yet confirmed by a recording (only an
+  order's empty `linkedObjectsIds`, `[]`, is in the recorded answers). `tests/record-fixtures.php` seeds and records an
+  order on one invoice with a part payment and a credit note, two orders on one invoice, an invoice without payments and one
+  order on two invoices (`invoice-*` in `tests/fixtures/dolibarr/20.0/`), and `tests/Unit/InvoiceRecordedTest.php` checks
+  the names against them; it skips until the recorder has run on the stand. Until then check the names in the API explorer
+  of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
+- Credit notes are listed after the last id read, with `t.rowid` in `sqlfilters` and `sortfield=t.rowid`. If Dolibarr
+  refuses that (a bad request, a denied one or a failed query), they are listed by page number, skipping the ones already
+  read. If the page-number request fails too, the credit is unknown.
+- The requests of a ledger reader the site bound (`PostingReader`) count against `invoices.max_reads` like the reader's own.
+  Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
+  posting status is never taken from a reader that was cut off.
 - An invoice that Dolibarr no longer links to the order is marked `unlinked`; its binding in aFina's references stays,
   since aFina has no call to remove one.
 - A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not

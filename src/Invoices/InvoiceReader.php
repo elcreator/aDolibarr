@@ -10,7 +10,9 @@ use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
  * Reads the invoices of an order from Dolibarr: only GET requests. Dolibarr 20.0 field names assumed and not yet
  * recorded against a live instance (unverified): `linkedObjectsIds.facture` on an order and `linkedObjectsIds.commande`
  * on an invoice, `remaintopay` on an invoice, and `ref`, `amount`, `date`, `type` in GET invoices/{id}/payments.
- * Credit notes are listed after the last id read (`t.rowid` in sqlfilters, also unverified), so a run can go on there.
+ * Credit notes are listed after the last id read (`t.rowid` in sqlfilters, also unverified), so a run can go on there; if
+ * Dolibarr refuses that, they are listed by page number. tests/record-fixtures.php records all of these on the stand
+ * (`invoice-*`); an assumed name loses its mark once the recorded answers in tests/Unit/InvoiceRecordedTest.php confirm it.
  */
 final class InvoiceReader
 {
