@@ -158,10 +158,11 @@ final readonly class InvoiceFacts
             'validated_at' => $this->validatedAt,
             'payment_status' => $this->paymentStatus,
             'paid_minor' => $this->paidMinor,
-            'payments' => json_encode($this->payments),
+            // null keeps the list of the last reading that could see it
+            'payments' => $this->paymentStatus === self::UNKNOWN && $this->payments === [] ? null : json_encode($this->payments),
             'credit_status' => $this->creditStatus,
             'credited_minor' => $this->creditedMinor,
-            'credits' => json_encode($this->credits),
+            'credits' => $this->creditStatus === self::UNKNOWN && $this->credits === [] ? null : json_encode($this->credits),
             'remaining_minor' => $this->remainingMinor,
             'posting_status' => $this->postingStatus,
             'posted_at' => $this->postedAt,

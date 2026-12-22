@@ -72,7 +72,8 @@ final class InvoiceStore
             return false;
         }
 
-        DB::table(self::LINKS)->where('id', $row->id)->update(['link' => $link] + $columns + ['changed_at' => $now, 'updated_at' => $now]);
+        DB::table(self::LINKS)->where('id', $row->id)->update(['link' => $link] + array_filter($columns, static fn ($value, string $column) => $value !== null
+            || !in_array($column, ['payments', 'credits'], true), ARRAY_FILTER_USE_BOTH) + ['changed_at' => $now, 'updated_at' => $now]);
 
         return true;
     }
