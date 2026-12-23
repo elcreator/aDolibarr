@@ -892,3 +892,27 @@ it('keeps the failed page of credit notes as the next one when the run stops aft
 
     expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'full', 'credited_minor' => 12000]);
 });
+
+it('starts the paged scan of credit notes again when a note before the saved page was deleted between runs', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '0.50000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => $i === 50 ? '-5.00000000' : '-0.50000000']);
+    }
+
+    $this->dolibarr->refuseSort = 400;
+    $tracer = adolibarrTracer($this->dolibarr);
+    // Order, invoice, payments, the refused sort and page 0 are 5 requests: the run stops with page 1 next.
+    $tracer->poll(10, 5);
+
+    expect(json_decode((string) DB::table(InvoiceStore::TRACES)->value('resume_progress'), true))->toMatchArray(['mode' => 'page', 'page' => 1, 'page_last' => '549']);
+
+    // The first note goes: every later note moves one place up, so page 1 would skip note 550.
+    unset($this->dolibarr->invoices['500']);
+    $tracer->poll(10, 100);
+
+    // 119 notes of 0.50 and the one of 5.00 in place of its 0.50: 64.00. Reading on from page 1 would miss the 5.00 and show 59.50.
+    expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['credited_minor' => 6400]);
+});
