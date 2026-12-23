@@ -223,7 +223,7 @@ final class InvoiceTracer
 
         if ($linked !== null) {
             // The binding ends with the row, which stays unlinked as history; a later link binds the invoice again.
-            DB::transaction(function () use ($connection, $environment, $orderId, $linked) {
+            DB::transaction(function () use ($connection, $environment, $orderId, $linked, &$unbound) {
                 $marked = $this->store->unlink($connection, $environment, $orderId, $linked);
 
                 if (!$this->detaches) {
@@ -237,7 +237,8 @@ final class InvoiceTracer
                 // Every unlinked row, not only those marked now: one an older aFina only marked is detached too. Idempotent.
                 foreach ($this->store->links($connection, $environment, $orderId) as $row) {
                     if ($row->link === 'unlinked' && !in_array((string) $row->invoice_id, $linked, true)) {
-                        $this->references->detach($this->binding($orderId, (string) $row->invoice_id), self::DETACH_REASON);
+                        // Answered live when another worker changed the binding meanwhile: the detach did not apply, so read the order again soon.
+                        $unbound = $this->references->detach($this->binding($orderId, (string) $row->invoice_id), self::DETACH_REASON)?->isLive() === true || $unbound;
                     }
                 }
             });

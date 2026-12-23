@@ -1084,3 +1084,38 @@ it('remembers a refused binding across the runs of one cycle', function () {
 
     expect(substr((string) DB::table(InvoiceStore::TRACES)->value('next_check_at'), 0, 16))->toBe('2026-12-29 10:00');
 });
+
+it('reads an order again soon when the detach of an unlinked invoice did not apply', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+
+    foreach (['10', '11'] as $id) {
+        $this->dolibarr->invoice($id, '100.00000000', ['2'], '0', 2);
+        $this->dolibarr->payments[$id] = [['amount' => '100.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-000' . $id]];
+    }
+
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    $this->dolibarr->order('2', ['11']);
+
+    // Another worker touches the binding right after the tracer read it, so the detach finds a newer revision and ends nothing.
+    $armed = true;
+    DB::listen(function ($query) use (&$armed) {
+        if ($armed && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'afina_external_refs') && in_array('invoice', $query->bindings, true) && in_array('10', $query->bindings, true)) {
+            $armed = false;
+            DB::table('afina_external_refs')->where('entity_type', InvoiceTracer::ENTITY)->where('external_id', '10')->increment('revision');
+        }
+    });
+    $tracer->trace('1001');
+
+    $references = new ExternalReferenceRepository();
+
+    expect($references->find($tracer->binding('1001', '10')))->not->toBeNull()
+        ->and(substr((string) DB::table(InvoiceStore::TRACES)->value('next_check_at'), 0, 16))->toBe('2026-12-23 10:00');
+
+    // The next reading detaches it, and the settled order waits for stale_days.
+    $tracer->trace('1001');
+
+    expect($references->find($tracer->binding('1001', '10')))->toBeNull()
+        ->and(substr((string) DB::table(InvoiceStore::TRACES)->value('next_check_at'), 0, 16))->toBe('2026-12-29 10:00');
+});
