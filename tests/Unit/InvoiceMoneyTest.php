@@ -211,6 +211,27 @@ it('still withdraws a payment removed after a reading that could show only a par
     expect(array_column(($this->movements)(), 'state', 'remote_id'))->toBe(['PAY-1' => 'review', 'PAY-2' => 'deallocated']);
 });
 
+it('reports no payment while the amount of any row cannot be read, but still a credit note', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('?', 'PAY-1')];
+    ($this->tracer)()->trace('1001');
+
+    expect(array_column(($this->movements)(), 'kind'))->toBe(['credit']);
+});
+
+it('does not lower a payment already counted when one of its rows cannot be read', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('40.00000000', 'PAY-1')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $before = ($this->movements)();
+    $events = ($this->events)();
+    $this->dolibarr->payments['10'][1]['amount'] = '?';
+    $tracer->trace('1001');
+
+    expect($before[0])->toMatchArray(['amount_minor' => 10000, 'state' => 'adopted'])
+        ->and(($this->movements)())->toBe($before)->and(($this->events)())->toBe($events);
+});
+
 it('tries a withdrawal the ledger could not take again at the next reading', function () {
     $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
     $tracer = ($this->tracer)();

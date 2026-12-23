@@ -153,6 +153,11 @@ final class MoneyReporter
     /** @return list<array{string, string, int, ?string, string}> one per payment ref: the ref is its identity in the ledger */
     private static function payments(InvoiceFacts $facts): array
     {
+        // A row whose amount could not be read is not listed, and it may be a part of any payment that is.
+        if ($facts->paidMinor === null) {
+            return [];
+        }
+
         $rows = [];
 
         foreach ($facts->payments as $payment) {

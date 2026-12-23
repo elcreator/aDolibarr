@@ -395,6 +395,7 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 | A validated credit note made out against the invoice | kind `credit`, the credit note id as its id, the invoice id as the allocation. It is never cash. |
 | A credit note, deposit or excess received that the invoice absorbed | not reported here: Dolibarr lists it among the payments with the type `(CREDIT_NOTE)`, `(DEPOSIT)` or `(EXCESS RECEIVED)`, the only ones it lists there (20.0.4 source, not recorded). It counts where it came from: as the credit note, or as the payment of the other invoice. |
 | A payment without a ref, or of zero or less | not reported: there is nothing to adopt it by. |
+| A payment list in which an amount cannot be read | none of its payments is reported at this reading: the row may be a part of any of them. |
 | A payment or credit note reported before that the list no longer shows | withdrawn: a payment as `deallocated`, a credit note as `reversed`. |
 
 - The payment type sets the method: `VIR` bank transfer, `CB` card, `LIQ` cash, `CHQ` cheque, `PRE` direct debit. Any
