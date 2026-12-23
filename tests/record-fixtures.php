@@ -414,9 +414,11 @@ $invD1 = demoInvoice('demo-invoice-d1', $socid, 40.0, [$invOrder[4]]);
 $invD2 = demoInvoice('demo-invoice-d2', $socid, 60.0, [$invOrder[4]]);
 $credit = demoInvoice('demo-credit-note-a', $socid, -20.0, [], 2, $invA);
 
-if (($call = call('GET', "invoices/{$invA}/payments"))['status'] !== 200 || $call['body'] === []) {
-    $pay($invA, 50.0, 'DEMO-PAY-1');
-    $pay($invD1, 10.0, 'DEMO-PAY-2');
+// Each payment is checked alone, so a rerun after an interrupted run pays only what is still unpaid.
+foreach ([[$invA, 50.0, 'DEMO-PAY-1'], [$invD1, 10.0, 'DEMO-PAY-2']] as [$invoice, $amount, $number]) {
+    if (($call = call('GET', "invoices/{$invoice}/payments"))['status'] !== 200 || $call['body'] === []) {
+        $pay($invoice, $amount, $number);
+    }
 }
 
 $reader = static fn (int $source, ?int $after = null): array => ['sqlfilters' => "(t.fk_facture_source:=:{$source}) and (t.type:=:2)" . ($after === null ? '' : " and (t.rowid:>:{$after})"),
