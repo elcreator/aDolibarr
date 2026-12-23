@@ -78,7 +78,7 @@ composer update elcreator/afina elcreator/adolibarr
 php artisan migrate
 ```
 
-aDolibarr has no migrations of its own. It adds the command `adolibarr:recheck` to the scheduler, so the site's
+`php artisan migrate` also creates the tables of aDolibarr itself. It adds the command `adolibarr:recheck` to the scheduler, so the site's
 `schedule:run` cron line has to be in place. The first runs read the orders exported so far, 50 in each run, and
 open a review in aFina for every one that was changed in Dolibarr since
 ([Completed exports](docs/export.md#completed-exports)). Cancelling an exported order now also stops when the
@@ -93,6 +93,7 @@ order was changed in Dolibarr. Set `recheck.interval_minutes` to `0` first if yo
 - [Retries and outages](docs/troubleshooting.md): refused writes, Dolibarr outages and timeouts.
 - [MCP tools](docs/mcp.md): the `adolibarr.*` tools for AI agents.
 - [Videos](docs/videos.md): the export on a real shop.
+- [Changelog](CHANGELOG.md): what changed in each release.
 
 ## Videos
 
