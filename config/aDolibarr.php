@@ -106,6 +106,10 @@ return [
         // An order is read again after so many hours; one whose invoices are all paid or abandoned after stale_days.
         'interval_hours' => 24,
         'stale_days' => 7,
+        // Report the payments and credit notes of the invoices to aFina's money ledger (aFina 0.1.82 or later), which
+        // adopts each once or asks a person. Switch it on only where customers pay into Dolibarr directly: a payment
+        // the accountant books for an order the shop was paid for is the same money again (EXTERNAL_MONEY_EXCESS).
+        'report_money' => false,
         // Let aDolibarr create invoices in Dolibarr for orders aFina gives to Dolibarr. aDolibarr has no such code
         // yet, so nothing is created either way; an order of another service never is.
         'create' => false,

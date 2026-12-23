@@ -58,7 +58,7 @@ final class DolibarrCapabilities
                 level: CapabilityLevel::ASSISTED,
                 evidence: $evidence('docs/export.md#money-in-the-ledger', 'traces one order on two invoices with a partial payment and a credit note, each status apart, and sums its balance'),
                 effectiveFrom: self::TESTED_ON,
-                limits: array_merge($followed, ['Payments and credit notes are kept with their ids and amounts but not yet reported to the money ledger of aFina.']),
+                limits: array_merge($followed, ['Payments and credit notes are reported to the money ledger of aFina only where the site switches it on (invoices.report_money).']),
                 manualRoute: 'Record the payment in Dolibarr; aDolibarr follows it.',
             ),
             new Capability(

@@ -380,9 +380,38 @@ so aDolibarr never makes a competing invoice. `adolibarr.order` lists what stand
 
 ### Money in the ledger
 
-The payments and credit notes are kept with their ids, amounts and dates, but not yet reported to aFina's [money
-ledger](https://github.com/elcreator/aFina/blob/main/docs/external-money.md). aDolibarr exports no payment to Dolibarr,
-so there is no export of its own to tell apart from a payment booked there.
+With `invoices.report_money` on (aFina 0.1.82 or later), each reading of an invoice reports its payments and credit notes
+to aFina's [money ledger](https://github.com/elcreator/aFina/blob/main/docs/external-money.md) with the source `dolibarr`.
+aFina adopts each once, or asks a person in its Reviews tab. Reading the same invoice again adds nothing.
+
+**It is off by default. Switch it on only where customers pay into Dolibarr directly.** aDolibarr exports only orders the
+shop has been paid for, so a payment the accountant books in Dolibarr is mostly the shop's own money again. aFina cannot
+tell the two apart, and each such payment opens an `EXTERNAL_MONEY_EXCESS` review for a person to decline. aDolibarr
+exports no payment to Dolibarr, so there is none of its own to leave out.
+
+| In Dolibarr | In the ledger |
+| --- | --- |
+| A payment on the invoice | kind `payment`, the payment ref as its id, the invoice id as the allocation. Rows with the same ref are one payment. |
+| A validated credit note made out against the invoice | kind `credit`, the credit note id as its id, the invoice id as the allocation. It is never cash. |
+| A credit note, deposit or excess received that the invoice absorbed | not reported here: Dolibarr lists it among the payments with the type `(CREDIT_NOTE)`, `(DEPOSIT)` or `(EXCESS RECEIVED)` (20.0.4 source, not recorded). It counts where it came from: as the credit note, or as the payment of the other invoice. |
+| A payment without a ref, or of zero or less | not reported: there is nothing to adopt it by. |
+| A payment or credit note reported before that the list no longer shows | withdrawn: a payment as `deallocated`, a credit note as `reversed`. |
+
+- The payment type sets the method: `VIR` bank transfer, `CB` card, `LIQ` cash, `CHQ` cheque, `PRE` direct debit. Any
+  other type is `other`, never cash.
+- Dolibarr gives a payment's time in the time zone of its server, which it does not name, so only the day is kept.
+- The candidates are the orders bound to the invoice, each with its shop total as what it owes. An invoice is reported
+  only when every order Dolibarr lists for it is bound, so the money of a consolidated invoice is never taken for its
+  first order alone. While Dolibarr does not say which orders it lists, nothing is reported. With two orders bound, a
+  person chooses. An order Dolibarr unlinked from the invoice is no candidate.
+- Only a complete list withdraws. A list that could not be read, an amount that could not be read, a payment without its
+  ref and an invoice deleted from Dolibarr (`gone`) withdraw nothing.
+- What was reported is kept in `adolibarr_reported_money` until the ledger took its withdrawal. When the ledger refuses a
+  report or a withdrawal, it is logged, the reading goes on, and the next reading tries again.
+- Switched off again, nothing is reported or withdrawn any more; what aFina counted stays, and its open reviews can still
+  be decided.
+- An invoice aDolibarr no longer follows, because Dolibarr unlinked it from its last order, is not read again, so a
+  payment removed from it later is not withdrawn. The `INVOICE_UNLINKED_MONEY` review covers it.
 
 ### What is not covered
 
@@ -401,6 +430,7 @@ so there is no export of its own to tell apart from a payment booked there.
   the last reading of the invoice and before the unlink is not seen by that check.
 - `GET invoices/{id}/payments` also lists the credit notes and deposits applied to the invoice, with the credit note's ref
   (20.0.4 source, not yet recorded); the payment status counts them as payments and the credit status counts the credit
-  notes made out against the invoice, so such a credit shows in both. A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not
+  notes made out against the invoice, so such a credit shows in both. The reports to aFina's money ledger count it once
+  ([Money in the ledger](#money-in-the-ledger)). A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not
   told apart: the credit status counts the credit notes made out against the invoice.
 - aDolibarr records no Dolibarr invoice in aFina's document registry.
