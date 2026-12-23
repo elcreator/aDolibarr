@@ -404,7 +404,8 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 - The candidates are the orders bound to the invoice, each with its shop total as what it owes. An invoice is reported
   only when every order Dolibarr lists for it is bound, so the money of a consolidated invoice is never taken for its
   first order alone. While Dolibarr does not say which orders it lists, nothing is reported. With two orders bound, a
-  person chooses. An order Dolibarr unlinked from the invoice is no candidate.
+  person chooses. An order Dolibarr unlinked from the invoice is no candidate, also before that
+  order is read again; one a manager linked stays a candidate.
 - Only a complete list withdraws. A list that could not be read, an amount that could not be read, a payment without its
   ref and an invoice deleted from Dolibarr (`gone`) withdraw nothing.
 - What was reported is kept in `adolibarr_reported_money` until the ledger took its withdrawal. When the ledger refuses a

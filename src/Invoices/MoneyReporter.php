@@ -119,9 +119,11 @@ final class MoneyReporter
         foreach ($this->references->reverse($invoice) as $reference) {
             // aFina before 0.1.84 cannot end a binding: one Dolibarr unlinked is only marked there.
             if (($reference->metadata['link'] ?? null) !== 'unlinked') {
-                $bound[$reference->local->localId] = true;
+                $bound[$reference->local->localId] = ($reference->metadata['link'] ?? null) === 'manual';
             }
         }
+
+        $listed = [];
 
         foreach ($facts->orders as $dolibarrOrder) {
             $exports = $this->references->reverse(new ExternalIdentity(DolibarrConnector::ID, OrderExporter::ENTITY, $dolibarrOrder, $scope->connectionId, $scope->environment));
@@ -129,8 +131,14 @@ final class MoneyReporter
             if (array_filter($exports, static fn ($export) => isset($bound[$export->local->localId])) === []) {
                 return [];
             }
+
+            foreach ($exports as $export) {
+                $listed[$export->local->localId] = true;
+            }
         }
 
+        // An order Dolibarr unlinked keeps its binding until it is read again itself; one a manager linked needs no link in Dolibarr.
+        $bound = array_filter($bound, static fn (bool $manual, int|string $orderId) => $manual || isset($listed[$orderId]), ARRAY_FILTER_USE_BOTH);
         $candidates = [];
 
         foreach (array_map('strval', array_keys($bound)) as $orderId) {

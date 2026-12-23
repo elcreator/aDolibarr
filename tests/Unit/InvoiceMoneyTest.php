@@ -186,6 +186,28 @@ it('leaves out an order Dolibarr unlinked from the invoice', function (?bool $de
         ->and(($this->movements)()[0]['state'])->toBe('adopted');
 })->with(['as this aFina does it' => [null], 'only marked, on an aFina before 0.1.84' => [false]]);
 
+it('leaves out an unlinked order that was not read again yet, but keeps one a manager linked', function (?bool $detaches, bool $manual) {
+    adolibarrInvoiceExport('1002', '3');
+    $this->dolibarr->order('3', ['10']);
+    $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '150.00000000');
+    $tracer = ($this->tracer)(detaches: $detaches);
+    $tracer->trace('1001');
+    $tracer->trace('1002');
+    $manual && $tracer->link('1002', '10', 'admin', '');
+    $this->dolibarr->order('3', []);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '0', 2);
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    // Order 1002 still has its binding of the reading before.
+    $tracer->trace('1001');
+    $row = DB::table(ExternalMoneyLedger::TABLE)->first();
+    $candidates = array_column(json_decode((string) $row->candidates, true) ?? [], 'id');
+    sort($candidates);
+
+    // An adopted movement names its order; its candidates are cleared.
+    expect([$row->state, $row->code, $row->order_local_id, $candidates])
+        ->toBe($manual ? ['review', 'EXTERNAL_MONEY_AMBIGUOUS', null, ['1001', '1002']] : ['adopted', null, '1001', []]);
+})->with(['as this aFina does it' => [null], 'only marked, on an aFina before 0.1.84' => [false]])->with(['linked by Dolibarr' => [false], 'linked by a manager' => [true]]);
+
 it('withdraws nothing when the invoice was deleted', function () {
     $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
     $tracer = ($this->tracer)();
