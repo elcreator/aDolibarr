@@ -26,6 +26,7 @@ use Illuminate\Support\Facades\DB;
 // The payments and credit notes of an order's invoices, reported to aFina's money ledger. Uses the fakes of InvoiceTraceTest.php and OrderExportTest.php.
 
 beforeEach(function () {
+    MoneyReporter::supported() || $this->markTestSkipped('The money ledger needs aFina 0.1.82.');
     $this->app = adolibarrBoot();
     Carbon::setTestNow('2026-12-22 10:00:00');
     $this->dolibarr = new AdolibarrFakeInvoices();
