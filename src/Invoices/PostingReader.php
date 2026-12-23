@@ -12,6 +12,8 @@ use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 interface PostingReader
 {
     /**
+     * @param DolibarrClient $client counts every request against `invoices.max_reads`; when the bound is reached its next
+     *        request throws, and the run stops whatever this method does with the exception
      * @param array<string, mixed> $invoice the invoice as GET invoices/{id} gave it
      * @return array{status: 'posted'|'not_posted', at?: ?string} `at`: when it was posted, as UTC RFC 3339
      * @throws \Throwable when the ledger cannot be read: the posting status is then `unknown`

@@ -23,6 +23,8 @@ final class DolibarrClient
 
     /** @var \Closure(int): void */
     private \Closure $sleep;
+    /** @var \Closure(): void|null runs before every HTTP request of a counting copy, retries and redirects included; it throws to stop it */
+    private ?\Closure $beforeRequest = null;
 
     /** @param ?callable(int): void $sleep microsecond sleeper, replaceable in tests */
     public function __construct(
@@ -34,6 +36,15 @@ final class DolibarrClient
         $this->sleep = $sleep !== null ? \Closure::fromCallable($sleep) : static function (int $us): void {
             usleep($us);
         };
+    }
+
+    /** A copy that calls `$before` ahead of every request it sends, so a bound can stop what a third-party reader asks. */
+    public function counting(\Closure $before): self
+    {
+        $copy = clone $this;
+        $copy->beforeRequest = $before;
+
+        return $copy;
     }
 
     /** @param array<string, scalar|null> $query */
@@ -127,6 +138,11 @@ final class DolibarrClient
         $origin = $this->origin($url);
 
         for ($hop = 0; ; $hop++) {
+            // Every attempt and redirect hop is a request of its own to a bound.
+            if ($this->beforeRequest !== null) {
+                ($this->beforeRequest)();
+            }
+
             try {
                 $response = $this->http
                     ->withHeaders(['DOLAPIKEY' => $this->apiKey, 'Accept' => 'application/json'])

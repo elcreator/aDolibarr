@@ -50,3 +50,12 @@ Rechecks of completed exports use three forms of `GET /orders` that are not reco
 - `sqlfilters` with `(t.tms:>:'...') and (t.rowid:>:n)`, sorted by `t.rowid` ascending (`t.tms` alone is recorded);
 - `(t.ref_ext:like:'evo:default:order:%')` with `limit=1`;
 - sorted by `t.rowid` descending with `limit=1`.
+
+Invoices of orders (`invoice-*`, ACC-09f): the recorder creates the demo orders `demo-invoice-order-1..4` and invoices
+`demo-invoice-a`, `-b`, `-d1`, `-d2` and the credit note `demo-credit-note-a` (found again by `ref_ext`),. A part payment goes through
+`POST invoices/paymentsdistributed`, since `POST invoices/{id}/payments` pays the whole rest (both from the 20.0.4 source,
+not recorded). The stand has no bank module, so no account is seeded (Dolibarr asks for one only when the module is on). Order 1 is on invoice A (part payment, credit note); orders 2 and 3 are on
+the consolidated invoice B (no payments); order 4 is on invoices D1 and D2. The credit-note lists are recorded with the
+queries `InvoiceReader` sends. These files are not recorded yet: `tests/Unit/InvoiceRecordedTest.php` skips until they
+exist, then it checks the field names, the `t.rowid` filter and sort, and the traced states. Record, then note here what
+Dolibarr answered (field names, `t.rowid`, the payments of an invoice without any).

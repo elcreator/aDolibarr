@@ -341,6 +341,21 @@ A review closes only when a fresh reading shows the cause gone. When it is still
 review stays open. A review keeps the environment it was opened in: once its connection works in another one, both
 actions are refused, since the order of the same id there is another order.
 
+### Credit notes and the ledger reader
+
+Credit notes are listed after the last id read, with `t.rowid` in `sqlfilters` and `sortfield=t.rowid`, so a run can go
+on there. If Dolibarr refuses that (a bad request, a denied one or a failed query), they are listed by page number in
+Dolibarr's default order (`t.rowid` ascending, from the 20.0.4 source), skipping the ones already read; a page
+that starts like the one before it means Dolibarr ignores the page number, so the rest is not known and neither is the
+credit. If the page-number request fails too, the credit is unknown.
+
+The requests of a ledger reader the site bound (`PostingReader`) count against `invoices.max_reads` like the reader's
+own; each retry and redirect hop of the ledger reader counts as a request of its own. Its client throws once the bound is reached, and the run stops there even if the reader catches the exception: a
+posting status is never taken from a reader that was cut off. The reader is not resumable, so a run that goes on after
+the payments and credit notes were read needs the order, the invoice and every request of the reader: keep
+`invoices.max_reads` at least 2 above the most requests the reader sends for one invoice, retries included, or no run
+ever completes it.
+
 ### Creating invoices
 
 aDolibarr creates an invoice only when the package can (it cannot yet), the connection allows it (`invoices.create`) and
@@ -356,10 +371,16 @@ so there is no export of its own to tell apart from a payment booked there.
 
 ### What is not covered
 
-- The field names above are those of Dolibarr 20.0 as assumed from its source, not recorded against a live instance
-  (only an order's empty `linkedObjectsIds`, `[]`, is in the recorded answers): check them in the API explorer of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
+- The field names above are those of Dolibarr 20.0 as assumed from its source, not yet confirmed by a recording (only an
+  order's empty `linkedObjectsIds`, `[]`, is in the recorded answers). `tests/record-fixtures.php` seeds and records an
+  order on one invoice with a part payment and a credit note, two orders on one invoice, an invoice without payments and one
+  order on two invoices (`invoice-*` in `tests/fixtures/dolibarr/20.0/`), and `tests/Unit/InvoiceRecordedTest.php` checks
+  the names against them; it skips until the recorder has run on the stand. Until then check the names in the API explorer
+  of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
 - An invoice that Dolibarr no longer links to the order is marked `unlinked`; its binding in aFina's references stays,
   since aFina has no call to remove one.
-- A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not
+- `GET invoices/{id}/payments` also lists the credit notes and deposits applied to the invoice, with the credit note's ref
+  (20.0.4 source, not yet recorded); the payment status counts them as payments and the credit status counts the credit
+  notes made out against the invoice, so such a credit shows in both. A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not
   told apart: the credit status counts the credit notes made out against the invoice.
 - aDolibarr records no Dolibarr invoice in aFina's document registry.

@@ -19,9 +19,9 @@ use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 
-// Hand-written answers in the shape Dolibarr 20.0 is assumed to give (see InvoiceReader); not recorded fixtures.
-
-const ADOLIBARR_INV_CONN = '0192a4f0-7c1e-7d3a-9b1e-3f5c2a1d4e09';
+// Hand-written answers in the shape Dolibarr 20.0 is assumed to give: the ordinary cases here have not been replaced by recordings yet
+// (tests/Unit/InvoiceRecordedTest.php replays the recorded ones once tests/record-fixtures.php has run). Refusals, failures, bounds and a ledger
+// reader's own requests stay hand-written, since Dolibarr cannot be made to give them.
 
 /** A Dolibarr that serves orders, invoices, payments and credit notes from arrays, and counts every request. */
 final class AdolibarrFakeInvoices
@@ -36,6 +36,16 @@ final class AdolibarrFakeInvoices
     public array $requests = [];
     /** @var list<string> the credit-note id each list of credit notes starts after, '' for the first */
     public array $after = [];
+    /** @var int|null the HTTP status Dolibarr answers with to a credit-note list that has `t.rowid` in sqlfilters */
+    public ?int $refuseRowid = null;
+    /** @var int|null the same for a list that asks for a sort */
+    public ?int $refuseSort = null;
+    /** @var int|null the same for every credit-note list */
+    public ?int $refuseList = null;
+    /** @var bool a list always answers with its first page */
+    public bool $ignorePage = false;
+    /** @var list<string> the sqlfilters and page of every credit-note list asked for */
+    public array $lists = [];
 
     public function http(): Factory
     {
@@ -63,13 +73,24 @@ final class AdolibarrFakeInvoices
             if ($path === 'invoices' && preg_match("#t\\.fk_facture_source:=:(\\d+)#", (string) ($query['sqlfilters'] ?? ''), $m)) {
                 $after = preg_match("#t\\.rowid:>:(\\d+)#", (string) $query['sqlfilters'], $a) ? $a[1] : '';
                 $this->after[] = $after;
+                $this->lists[] = $query['sqlfilters'] . '|' . ($query['page'] ?? 0);
+                $refused = $this->refuseList ?? ($after !== '' ? $this->refuseRowid : null) ?? (isset($query['sortfield']) ? $this->refuseSort : null);
+
+                if ($refused !== null) {
+                    return $json(['error' => ['code' => $refused, 'message' => 'refused']], $refused);
+                }
+
                 $notes = array_values(array_filter($this->invoices, static fn (array $i) => (string) ($i['fk_facture_source'] ?? '') === $m[1] && (int) $i['type'] === 2
                     && (int) $i['id'] > (int) $after));
                 usort($notes, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
-                $page = array_slice($notes, (int) ($query['page'] ?? 0) * (int) ($query['limit'] ?? 100), (int) ($query['limit'] ?? 100));
+                $page = array_slice($notes, ($this->ignorePage ? 0 : (int) ($query['page'] ?? 0)) * (int) ($query['limit'] ?? 100), (int) ($query['limit'] ?? 100));
 
                 return $page === [] && (int) ($query['page'] ?? 0) === 0 ? $missing : $json($page);
+            }
+
+            if (str_starts_with($path, 'accountancy/')) {
+                return $json([]);
             }
 
             throw new RuntimeException("Unexpected request {$path}");
@@ -88,17 +109,6 @@ final class AdolibarrFakeInvoices
         $this->invoices[$id] = $extra + ['id' => $id, 'ref' => 'FA2612-' . str_pad($id, 4, '0', STR_PAD_LEFT), 'type' => '0', 'socid' => '7', 'status' => (string) $status,
             'multicurrency_code' => 'EUR', 'multicurrency_tx' => '1.00000000', 'total_ttc' => $total, 'remaintopay' => $remain, 'date' => 1796515200,
             'date_validation' => 1796590063, 'linkedObjectsIds' => ['commande' => array_combine($orders, $orders)]];
-    }
-}
-
-function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $connection = ADOLIBARR_INV_CONN, string $environment = 'live', array $meta = []): void
-{
-    (new ExternalReferenceRepository())->attach(new ReferenceBinding((new SyncScope($connection, $environment))->reference(OrderExporter::ENTITY, 'order', $orderId), $dolibarrId,
-        $meta + ['state' => 'validated', 'verified' => true, 'ref' => 'CO-' . $dolibarrId, 'commerce_source' => 'scommerce']));
-
-    // As the export does once it completes.
-    if (($meta['verified'] ?? true) === true) {
-        InvoiceStore::seed($connection, $environment, $orderId, $dolibarrId, 'scommerce');
     }
 }
 
@@ -701,3 +711,208 @@ it('makes the credit of an invoice unknown when a credit note has no status or o
     'an unknown status' => [['status' => '9']],
     'an empty status' => [['status' => '']],
 ]);
+
+it('lists credit notes by page number when Dolibarr refuses t.rowid in sqlfilters, and counts each page', function (int $status) {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    $this->dolibarr->refuseRowid = $status;
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+
+    // The first 50 came after the sort; the refused request made the reader start the pages over without counting a credit note twice.
+    expect($this->dolibarr->lists)->toHaveCount(5)
+        ->and(array_map(static fn (string $l) => substr($l, -2), $this->dolibarr->lists))->toBe(['|0', '|0', '|0', '|1', '|2'])
+        ->and($this->dolibarr->lists[2])->not->toContain('t.rowid')
+        ->and($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'full', 'credited_minor' => 12000]);
+})->with([400, 403, 500]);
+
+it('goes on by page number across runs once Dolibarr refused the sort', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    $this->dolibarr->refuseList = null;
+    $this->dolibarr->refuseSort = 400;
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->poll(10, 5);
+
+    $kept = json_decode((string) DB::table(InvoiceStore::TRACES)->value('resume_progress'), true);
+
+    expect($kept)->toMatchArray(['mode' => 'page', 'page' => 1])->and($kept['notes'])->toHaveCount(50);
+
+    $tracer->poll(10, 100);
+
+    expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'full', 'credited_minor' => 12000])
+        ->and(DB::table(InvoiceStore::TRACES)->value('state'))->toBe(InvoiceTracer::LINKED);
+});
+
+it('keeps the credit unknown when Dolibarr refuses the page-number request as well', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->refuseList = 500;
+
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+
+    // One request in each form, then it gives up: no loop, no zero.
+    expect($this->dolibarr->lists)->toHaveCount(2)
+        ->and($tracer->view('1001')['invoices'][0]['credit']['status'])->toBe('unknown');
+});
+
+function adolibarrLedgerReader(int $asks, bool $swallow = false): PostingReader
+{
+    return new class ($asks, $swallow) implements PostingReader {
+        public function __construct(private int $asks, private bool $swallow)
+        {
+        }
+
+        public function posting(DolibarrClient $client, array $invoice): array
+        {
+            try {
+                for ($i = 1; $i <= $this->asks; $i++) {
+                    $client->get("accountancy/bookkeeping/{$invoice['id']}", ['page' => $i]);
+                }
+            } catch (Throwable $e) {
+                if (!$this->swallow) {
+                    throw $e;
+                }
+
+                return ['status' => 'not_posted'];
+            }
+
+            return ['status' => 'posted', 'at' => '2026-12-20T09:00:00Z'];
+        }
+    };
+}
+
+it('counts the requests of a ledger reader against the bound of a run, and goes on where it stopped', function (bool $swallow) {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $tracer = adolibarrTracer($this->dolibarr, posting: adolibarrLedgerReader(3, $swallow));
+
+    // The order, the invoice, its payments and credit notes are 4 requests: the bound of 6 leaves the ledger reader 2 of its 3.
+    $tracer->poll(10, 6);
+
+    expect($this->dolibarr->requests)->toBe(['orders/2', 'invoices/10', 'invoices/10/payments', 'invoices', 'accountancy/bookkeeping/10', 'accountancy/bookkeeping/10'])
+        ->and(DB::table(InvoiceStore::TRACES)->first())->state->toBe('pending')->resume_invoice_id->toBe('10')
+        ->and(DB::table(InvoiceStore::LINKS)->count())->toBe(0);
+
+    // The run after reads neither the payments nor the credit notes again, and the posting is what the reader says.
+    $this->dolibarr->requests = [];
+    $tracer->poll(10, 100);
+
+    expect($this->dolibarr->requests)->toBe(['orders/2', 'invoices/10', ...array_fill(0, 3, 'accountancy/bookkeeping/10')])
+        ->and($tracer->view('1001')['invoices'][0]['posting'])->toBe(['status' => 'posted', 'posted_at' => '2026-12-20T09:00:00Z', 'reason' => null]);
+})->with([[false], [true]]);
+
+it('stops a run at the bound even when the ledger reader catches the exception that stops it', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $tracer = adolibarrTracer($this->dolibarr, posting: adolibarrLedgerReader(50, true));
+
+    $tracer->poll(10, 10);
+
+    // Never a posting status taken from a reader that was cut off.
+    expect(count($this->dolibarr->requests))->toBe(10)
+        ->and(DB::table(InvoiceStore::LINKS)->count())->toBe(0);
+});
+
+it('keeps the credit unknown when a later page of credit notes repeats the one before', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    [$this->dolibarr->refuseSort, $this->dolibarr->ignorePage] = [400, true];
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+
+    // Page 0, then page 1 which is page 0 again: two requests in that form, not an endless list, and not 50 of 120 taken for all.
+    expect(array_map(static fn (string $l) => substr($l, -2), $this->dolibarr->lists))->toBe(['|0', '|0', '|1'])
+        ->and($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'unknown', 'credited_minor' => null])
+        ->and($tracer->view('1001')['balance']['credited_minor'])->toBeNull();
+});
+
+it('sees a repeated page of credit notes across runs as well', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    [$this->dolibarr->refuseSort, $this->dolibarr->ignorePage] = [400, true];
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->poll(10, 5);
+
+    expect(json_decode((string) DB::table(InvoiceStore::TRACES)->value('resume_progress'), true))->toMatchArray(['mode' => 'page', 'page' => 1]);
+
+    // The next run asks page 1 alone and gets page 0 again.
+    $tracer->poll(10, 100);
+
+    expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'unknown', 'credited_minor' => null]);
+});
+
+it('keeps the failed page of credit notes as the next one when the run stops after the repeat is seen', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '1.00000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => '-1.00000000']);
+    }
+
+    [$this->dolibarr->refuseSort, $this->dolibarr->ignorePage] = [400, true];
+    $tracer = adolibarrTracer($this->dolibarr, posting: adolibarrLedgerReader(1));
+    // Order, invoice, payments, the refused sort, pages 0 and 1: the ledger reader's request is the seventh.
+    $tracer->poll(10, 6);
+
+    // Page 1 failed: a later run must ask it again, not start at page 2 and call the credit complete.
+    expect(json_decode((string) DB::table(InvoiceStore::TRACES)->value('resume_progress'), true))->toMatchArray(['mode' => 'page', 'page' => 1]);
+
+    $this->dolibarr->ignorePage = false;
+    $tracer->poll(10, 100);
+
+    expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['status' => 'full', 'credited_minor' => 12000]);
+});
+
+it('starts the paged scan of credit notes again when a note before the saved page was deleted between runs', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['20']);
+    $this->dolibarr->invoice('20', '100.00000000', ['2'], '100.00000000');
+
+    for ($i = 0; $i < 120; $i++) {
+        $this->dolibarr->invoice((string) (500 + $i), '0.50000000', [], '0', 1, ['type' => '2', 'fk_facture_source' => '20', 'total_ttc' => $i === 50 ? '-5.00000000' : '-0.50000000']);
+    }
+
+    $this->dolibarr->refuseSort = 400;
+    $tracer = adolibarrTracer($this->dolibarr);
+    // Order, invoice, payments, the refused sort and page 0 are 5 requests: the run stops with page 1 next.
+    $tracer->poll(10, 5);
+
+    expect(json_decode((string) DB::table(InvoiceStore::TRACES)->value('resume_progress'), true))->toMatchArray(['mode' => 'page', 'page' => 1, 'page_last' => '549']);
+
+    // The first note goes: every later note moves one place up, so page 1 would skip note 550.
+    unset($this->dolibarr->invoices['500']);
+    $tracer->poll(10, 100);
+
+    // 119 notes of 0.50 and the one of 5.00 in place of its 0.50: 64.00. Reading on from page 1 would miss the 5.00 and show 59.50.
+    expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['credited_minor' => 6400]);
+});

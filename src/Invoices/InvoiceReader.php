@@ -10,7 +10,9 @@ use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
  * Reads the invoices of an order from Dolibarr: only GET requests. Dolibarr 20.0 field names assumed and not yet
  * recorded against a live instance (unverified): `linkedObjectsIds.facture` on an order and `linkedObjectsIds.commande`
  * on an invoice, `remaintopay` on an invoice, and `ref`, `amount`, `date`, `type` in GET invoices/{id}/payments.
- * Credit notes are listed after the last id read (`t.rowid` in sqlfilters, also unverified), so a run can go on there.
+ * Credit notes are listed after the last id read (`t.rowid` in sqlfilters, also unverified), so a run can go on there; if
+ * Dolibarr refuses that, they are listed by page number. tests/record-fixtures.php records all of these on the stand
+ * (`invoice-*`); an assumed name loses its mark once the recorded answers in tests/Unit/InvoiceRecordedTest.php confirm it.
  */
 final class InvoiceReader
 {
@@ -80,18 +82,24 @@ final class InvoiceReader
                 $progress['payments'] = $this->list(fn () => $this->get("invoices/{$id}/payments"));
             }
 
-            $notes = $this->list(function () use ($id, &$progress) {
+            // Credit notes read in full stay read when the run stops inside the ledger reader.
+            $notes = ($progress['notes_done'] ?? false) === true ? $progress['notes'] : $this->list(function () use ($id, &$progress) {
                 return $this->creditNotes($id, $progress);
             });
+            $progress['notes_done'] = $notes !== null;
+
+            return InvoiceFacts::read($invoice, $progress['payments'], $notes, $this->posting($invoice));
         } catch (InvoiceBudgetReached) {
             throw new InvoiceBudgetReached($progress);
         }
-
-        return InvoiceFacts::read($invoice, $progress['payments'], $notes, $this->posting($invoice));
     }
 
     /**
      * Lists by 50 after the last id read; `$progress` holds `after` and the `notes` so far, only the fields InvoiceFacts reads.
+     * When Dolibarr refuses `t.rowid` in sqlfilters or the sort, it lists by page number instead (`mode` page, `page`
+     * the next one, `page_first` and `page_last` the first and last id of the last page) and skips the credit notes it already has.
+     * A run that goes on at a saved page first asks the page before it: when its last id moved, notes were deleted or added
+     * before the saved page, so the scan starts again from page 0 with no notes kept.
      *
      * @param array<string, mixed> $progress
      * @return list<mixed>
@@ -100,16 +108,39 @@ final class InvoiceReader
     {
         $filter = Sqlfilter::criterion('t.fk_facture_source', '=', (int) $id) . ' and ' . Sqlfilter::criterion('t.type', '=', InvoiceFacts::TYPE_CREDIT_NOTE);
         $progress['notes'] ??= [];
+        $known = array_flip(array_map(static fn ($note) => (string) $note['id'], $progress['notes']));
+
+        // Only a run that goes on at a saved page checks the boundary: a scan begun in this run has no earlier run to differ from.
+        if (($progress['mode'] ?? '') === 'page' && (int) ($progress['page'] ?? 0) > 0
+            && !$this->pageBoundaryHolds($filter, (int) $progress['page'] - 1, $progress['page_last'] ?? null)) {
+            $progress['notes'] = [];
+            $progress['page'] = 0;
+            $progress['page_first'] = $progress['page_last'] = null;
+            $known = [];
+        }
 
         while (true) {
-            $after = (string) ($progress['after'] ?? '');
+            $paged = ($progress['mode'] ?? '') === 'page';
+
+            $after = $paged ? '' : (string) ($progress['after'] ?? '');
+            $page = $paged ? (int) ($progress['page'] ?? 0) : 0;
 
             try {
-                $rows = array_values($this->get('invoices', ['sqlfilters' => $filter . ($after === '' ? '' : ' and ' . Sqlfilter::criterion('t.rowid', '>', (int) $after)),
-                    'sortfield' => 't.rowid', 'sortorder' => 'ASC', 'limit' => 50, 'page' => 0]));
+                $rows = array_values($this->get('invoices', $paged
+                    ? ['sqlfilters' => $filter, 'limit' => 50, 'page' => $page]
+                    : ['sqlfilters' => $filter . ($after === '' ? '' : ' and ' . Sqlfilter::criterion('t.rowid', '>', (int) $after)),
+                        'sortfield' => 't.rowid', 'sortorder' => 'ASC', 'limit' => 50, 'page' => 0]));
             } catch (DolibarrException $e) {
                 if ($e->errorCode === 'NOT_FOUND') {
                     break; // Dolibarr answers an empty list with 404
+                }
+
+                // A refusal of the filter or the sort looks like a bad request, a denied one or a failed query; the paged request tells.
+                if (!$paged && in_array($e->errorCode, ['VALIDATION', 'PERMISSION_DENIED', 'SERVER_ERROR'], true)) {
+                    $progress['mode'] = 'page';
+                    $progress['page'] = 0;
+
+                    continue;
                 }
 
                 throw $e;
@@ -118,15 +149,31 @@ final class InvoiceReader
             foreach ($rows as $row) {
                 $last = is_array($row) ? (string) ($row['id'] ?? '') : '';
 
-                if (!ctype_digit($last) || ($after !== '' && (int) $last <= (int) $after)) {
+                if (!ctype_digit($last) || (!$paged && $after !== '' && (int) $last <= (int) $after)) {
                     throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr listed a credit note out of the order asked for.');
                 }
 
-                $progress['notes'][] = array_intersect_key($row, array_flip(['id', 'ref', 'status', 'statut', 'total_ttc', 'date']));
+                if (!isset($known[$last])) {
+                    $known[$last] = true;
+                    $progress['notes'][] = array_intersect_key($row, array_flip(['id', 'ref', 'status', 'statut', 'total_ttc', 'date']));
+                }
+
                 $after = $last;
             }
 
-            $progress['after'] = $after;
+            // A Dolibarr that ignores the page number answers with the same page again: what lies beyond it is unknown, so is the list.
+            // The page stays at the failed one, so a later run does not resume past it.
+            if ($paged && count($rows) >= 50 && (string) $rows[0]['id'] === ($progress['page_first'] ?? null)) {
+                throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr answered a later page of credit notes with the one before.');
+            }
+
+            if ($paged) {
+                $progress['page'] = $page + 1;
+                $progress['page_first'] = $rows === [] ? null : (string) $rows[0]['id'];
+                $progress['page_last'] = $rows === [] ? null : (string) $last;
+            } else {
+                $progress['after'] = $after;
+            }
 
             if (count($rows) < 50) {
                 break;
@@ -134,6 +181,24 @@ final class InvoiceReader
         }
 
         return $progress['notes'];
+    }
+
+    /** Whether the last credit note of the page before the saved one is still the one seen there. */
+    private function pageBoundaryHolds(string $filter, int $page, ?string $lastSeen): bool
+    {
+        try {
+            $rows = array_values($this->get('invoices', ['sqlfilters' => $filter, 'limit' => 50, 'page' => $page]));
+        } catch (DolibarrException $e) {
+            if ($e->errorCode === 'NOT_FOUND') {
+                return false;
+            }
+
+            throw $e;
+        }
+
+        $end = $rows === [] || !is_array($rows[count($rows) - 1]) ? null : (string) ($rows[count($rows) - 1]['id'] ?? '');
+
+        return $lastSeen !== null && $end === $lastSeen;
     }
 
     /** @return list<array<string, mixed>>|null null when it could not be read or is no list */
@@ -148,16 +213,39 @@ final class InvoiceReader
         return is_array($rows) && array_is_list($rows) && array_filter($rows, 'is_array') === $rows ? $rows : null;
     }
 
-    /** @return array{status: string, at?: ?string, reason?: ?string} */
+    /**
+     * @return array{status: string, at?: ?string, reason?: ?string}
+     * @throws InvoiceBudgetReached when the ledger reader's requests reach the bound
+     */
     private function posting(array $invoice): array
     {
         if ($this->posting === null) {
             return ['status' => 'unsupported', 'reason' => 'no_ledger_reader'];
         }
 
+        // The reader's own requests count against the bounds of the run, whatever it does with the exception that stops them.
+        $stopped = false;
+        $client = $this->client->counting(function () use (&$stopped): void {
+            try {
+                $this->spend();
+            } catch (InvoiceBudgetReached $e) {
+                $stopped = true;
+
+                throw $e;
+            }
+        });
+
         try {
-            $posting = $this->posting->posting($this->client, $invoice);
+            $posting = $this->posting->posting($client, $invoice);
         } catch (\Throwable) {
+            $posting = null;
+        }
+
+        if ($stopped) {
+            throw new InvoiceBudgetReached();
+        }
+
+        if ($posting === null) {
             return ['status' => InvoiceFacts::UNKNOWN, 'reason' => 'ledger_unavailable'];
         }
 

@@ -351,6 +351,101 @@ if ($exportId === null) {
 get('orders-by-ref-ext-found', 'orders', ['sqlfilters' => "(t.ref_ext:=:'evo:default:order:1001')", 'limit' => 2]);
 get('order-export-readback', "orders/{$exportId}");
 
+// Invoices of orders (ACC-09f). Demo orders and invoices are found again by `ref_ext`, so a second run records the same objects.
+// Scenarios: order 1 on one invoice, partly paid, with a validated credit note; orders 2 and 3 on one consolidated invoice without
+// payments; order 4 on two invoices. The reader's own queries are recorded as it sends them (tests/Unit/InvoiceRecordedTest.php compares them).
+function demoOrder(string $refExt, int $socid, int $product, int $wh): int
+{
+    $id = findId('orders', "(t.ref_ext:=:'{$refExt}')");
+
+    if ($id === null) {
+        $id = (int) must(call('POST', 'orders', [], ['socid' => $socid, 'date' => time(), 'ref_ext' => $refExt, 'lines' => [
+            ['fk_product' => $product, 'qty' => 2, 'subprice' => 12.5, 'tva_tx' => 20, 'product_type' => 0],
+        ]]), "order {$refExt}");
+        must(call('POST', "orders/{$id}/validate", [], ['idwarehouse' => $wh]), "validate {$refExt}");
+    }
+
+    return $id;
+}
+
+/** @param list<int> $orders Dolibarr order ids the invoice is linked to (`linked_objects` of Facture::create) */
+function demoInvoice(string $refExt, int $socid, float $net, array $orders, int $type = 0, ?int $source = null): int
+{
+    $id = findId('invoices', "(t.ref_ext:=:'{$refExt}')");
+
+    if ($id === null) {
+        $body = ['socid' => $socid, 'date' => time(), 'type' => $type, 'ref_ext' => $refExt, 'lines' => [
+            ['desc' => 'Demo goods', 'qty' => 1, 'subprice' => $net, 'tva_tx' => 20, 'product_type' => 0],
+        ]];
+
+        if ($orders !== []) {
+            $body['linked_objects'] = ['commande' => $orders];
+        }
+
+        if ($source !== null) {
+            $body['fk_facture_source'] = $source;
+        }
+
+        $id = (int) must(call('POST', 'invoices', [], $body), "invoice {$refExt}");
+        must(call('POST', "invoices/{$id}/validate", [], ['idwarehouse' => 0, 'notrigger' => 0]), "validate {$refExt}");
+    }
+
+    return $id;
+}
+
+// `POST invoices/{id}/payments` pays what is left in full (20.0.4 source); a part goes through `paymentsdistributed`.
+// The stand has no bank module, where Dolibarr asks no account (`isModEnabled('bank')`), but the parameter must still be sent.
+$pay = function (int $invoice, float $amount, string $number): void {
+    must(call('POST', 'invoices/paymentsdistributed', [], [
+        'arrayofamounts' => [(string) $invoice => ['amount' => $amount, 'multicurrency_amount' => '']],
+        'datepaye' => time(), 'paymentid' => 6, 'closepaidinvoices' => 'no', 'accountid' => 1, 'num_payment' => $number, 'comment' => 'Demo payment',
+    ]), "payment {$number}");
+};
+
+$invOrder = [];
+
+foreach ([1, 2, 3, 4] as $n) {
+    $invOrder[$n] = demoOrder("demo-invoice-order-{$n}", $socid, $products['DEMO-SKU-1'], $wh1);
+}
+
+$invA = demoInvoice('demo-invoice-a', $socid, 100.0, [$invOrder[1]]);
+$invB = demoInvoice('demo-invoice-b', $socid, 150.0, [$invOrder[2], $invOrder[3]]);
+$invD1 = demoInvoice('demo-invoice-d1', $socid, 40.0, [$invOrder[4]]);
+$invD2 = demoInvoice('demo-invoice-d2', $socid, 60.0, [$invOrder[4]]);
+$credit = demoInvoice('demo-credit-note-a', $socid, -20.0, [], 2, $invA);
+
+// Each payment is checked alone, so a rerun after an interrupted run pays only what is still unpaid.
+foreach ([[$invA, 50.0, 'DEMO-PAY-1'], [$invD1, 10.0, 'DEMO-PAY-2']] as [$invoice, $amount, $number]) {
+    if (($call = call('GET', "invoices/{$invoice}/payments"))['status'] !== 200 || $call['body'] === []) {
+        $pay($invoice, $amount, $number);
+    }
+}
+
+$reader = static fn (int $source, ?int $after = null): array => ['sqlfilters' => "(t.fk_facture_source:=:{$source}) and (t.type:=:2)" . ($after === null ? '' : " and (t.rowid:>:{$after})"),
+    'sortfield' => 't.rowid', 'sortorder' => 'ASC', 'limit' => 50, 'page' => 0];
+
+get('invoice-order-one-invoice', "orders/{$invOrder[1]}");
+get('invoice-order-consolidated-first', "orders/{$invOrder[2]}");
+get('invoice-order-consolidated-second', "orders/{$invOrder[3]}");
+get('invoice-order-two-invoices', "orders/{$invOrder[4]}");
+get('invoice-partly-paid', "invoices/{$invA}");
+get('invoice-partly-paid-payments', "invoices/{$invA}/payments");
+get('invoice-credit-note', "invoices/{$credit}");
+get('invoice-credit-notes-first', 'invoices', $reader($invA));
+get('invoice-credit-notes-after-source', 'invoices', $reader($invA, $invA));
+get('invoice-credit-notes-after-last', 'invoices', $reader($invA, $credit));
+get('invoice-consolidated', "invoices/{$invB}");
+get('invoice-consolidated-payments', "invoices/{$invB}/payments");
+get('invoice-consolidated-credit-notes', 'invoices', $reader($invB));
+get('invoice-two-first', "invoices/{$invD1}");
+get('invoice-two-first-payments', "invoices/{$invD1}/payments");
+get('invoice-two-second', "invoices/{$invD2}");
+get('invoice-two-second-payments', "invoices/{$invD2}/payments");
+get('invoice-credit-notes-two-first', 'invoices', $reader($invD1));
+get('invoice-credit-notes-two-second', 'invoices', $reader($invD2));
+get('invoices-sorted-by-rowid', 'invoices', ['sortfield' => 't.rowid', 'sortorder' => 'ASC', 'limit' => 5, 'page' => 0]);
+get('invoices-rowid-filter-alone', 'invoices', ['sqlfilters' => "(t.rowid:>:{$invA})", 'limit' => 5]);
+
 // Error shapes.
 $bad = call('GET', 'orders/999999');
 record('order-not-found', 'GET', 'orders/999999', [], $bad);
