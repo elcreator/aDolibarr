@@ -247,9 +247,12 @@ Accepting changes nothing in Dolibarr or in the shop.
 The first runs take in the exports that completed under an older aDolibarr, a part in each run, as they were
 when their export was verified, and then read them. An order that was changed since opens a review. Exports by
 aDolibarr up to 0.1.10 kept only a hash of their lines: the review then says that the lines differ, not which
-ones, and a VAT code is compared only with Dolibarr's earlier answers. The range of Dolibarr ids is taken from the
-receipts of the exports' deliveries and from the highest order Dolibarr lists, so an order deleted in Dolibarr is still
-found; an export whose delivery aFina has already pruned is found only up to 500 ids above the highest order left.
+ones, and a VAT code is compared only with Dolibarr's earlier answers. From aFina 0.1.84 on, the exports are read
+from aFina's references of the connection page by page, so an order deleted in Dolibarr is found as well; the last
+reference read is the checkpoint, and an unfinished checkpoint of the older id scan is replaced by the first page. On an
+older aFina the range of Dolibarr ids is taken from the receipts of the exports' deliveries and from the highest order
+Dolibarr lists; an export whose delivery aFina has already pruned is found there only up to 500 ids above the highest
+order left.
 
 ### Declared capabilities
 
@@ -387,8 +390,10 @@ so there is no export of its own to tell apart from a payment booked there.
   order on two invoices (`invoice-*` in `tests/fixtures/dolibarr/20.0/`), and `tests/Unit/InvoiceRecordedTest.php` checks
   the names against them; it skips until the recorder has run on the stand. Until then check the names in the API explorer
   of your Dolibarr (`/api/index.php/explorer`) before relying on the statuses.
-- An invoice that Dolibarr no longer links to the order is marked `unlinked`; its binding in aFina's references stays,
-  since aFina has no call to remove one.
+- An invoice that Dolibarr no longer links to the order is marked `unlinked` in the trace, which keeps it as history,
+  and from aFina 0.1.84 on its binding in aFina's references is detached (reason `dolibarr_unlinked`): the invoice no
+  longer binds the order, so aFina's money ledger no longer takes its payments for money of that order. Listed again,
+  the invoice is bound again. On an older aFina the binding is only marked `unlinked` and still binds the order.
 - `GET invoices/{id}/payments` also lists the credit notes and deposits applied to the invoice, with the credit note's ref
   (20.0.4 source, not yet recorded); the payment status counts them as payments and the credit status counts the credit
   notes made out against the invoice, so such a credit shows in both. A credit note applied as a discount to another invoice, a deposit invoice and a customer's credit balance are not
