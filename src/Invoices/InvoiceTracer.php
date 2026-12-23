@@ -207,16 +207,18 @@ final class InvoiceTracer
             $facts ??= InvoiceFacts::gone($id);
             $link = in_array($id, $manual, true) ? 'manual' : 'linked';
 
-            if ($invoice !== null) {
-                try {
-                    $this->references->attach(new ReferenceBinding($this->binding($orderId, $id), $id, ['link' => $link]));
-                } catch (ReferenceException) {
-                    // An erased subject is never bound again; any other refusal leaves the invoice out of the ledger, so the order is read again soon.
-                    $unbound = $unbound || !$this->erased($orderId, $id);
-                }
-            }
+            // An erased subject is never bound again; any other refusal leaves the invoice out of the ledger, so the order is read again soon.
+            $unbound = $invoice !== null && $this->bind($orderId, $id, $link) || $unbound;
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());
+        }
+
+        // Invoices a resumed cycle skips were bound by an earlier run, which may have been refused: bind them again.
+        foreach ($known as $row) {
+            if (in_array((string) $row->invoice_id, $ids, true) && !in_array((string) $row->invoice_id, $todo, true) && in_array($row->link, ['linked', 'manual'], true)
+                && $row->invoice_status !== 'gone' && $this->references->find($this->binding($orderId, (string) $row->invoice_id))?->externalId !== (string) $row->invoice_id) {
+                $unbound = $this->bind($orderId, (string) $row->invoice_id, (string) $row->link) || $unbound;
+            }
         }
 
         if ($linked !== null) {
@@ -324,6 +326,18 @@ final class InvoiceTracer
     public function binding(string $orderId, string $invoiceId): ReferenceQuery
     {
         return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
+    }
+
+    /** @return bool true when aFina refused the binding of a subject that is not erased */
+    private function bind(string $orderId, string $invoiceId, string $link): bool
+    {
+        try {
+            $this->references->attach(new ReferenceBinding($this->binding($orderId, $invoiceId), $invoiceId, ['link' => $link]));
+        } catch (ReferenceException) {
+            return !$this->erased($orderId, $invoiceId);
+        }
+
+        return false;
     }
 
     private function erased(string $orderId, string $invoiceId): bool

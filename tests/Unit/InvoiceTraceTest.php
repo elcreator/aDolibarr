@@ -1056,3 +1056,31 @@ it('starts the paged scan of credit notes again when a note before the saved pag
     // 119 notes of 0.50 and the one of 5.00 in place of its 0.50: 64.00. Reading on from page 1 would miss the 5.00 and show 59.50.
     expect($tracer->view('1001')['invoices'][0]['credit'])->toMatchArray(['credited_minor' => 6400]);
 });
+
+it('remembers a refused binding across the runs of one cycle', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+
+    foreach (['10', '11'] as $id) {
+        $this->dolibarr->invoice($id, '100.00000000', ['2'], '0', 2);
+        $this->dolibarr->payments[$id] = [['amount' => '100.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-000' . $id]];
+    }
+
+    $tracer = adolibarrTracer($this->dolibarr);
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding($tracer->binding('1001', '10'), '99', ['link' => 'linked']));
+    // Invoice 10 is read and refused in the first run; the bound stops the run before invoice 11.
+    $tracer->poll(10, 6);
+
+    expect(DB::table(InvoiceStore::TRACES)->value('resume_invoice_id'))->toBe('11');
+
+    $tracer->poll(10, 100);
+
+    expect(DB::table(InvoiceStore::TRACES)->value('state'))->toBe(InvoiceTracer::LINKED)
+        ->and(substr((string) DB::table(InvoiceStore::TRACES)->value('next_check_at'), 0, 16))->toBe('2026-12-23 10:00');
+
+    // Once the binding is free, the skipped invoice is bound by the next cycle's reading and the order settles.
+    DB::table('afina_external_refs')->where('entity_type', InvoiceTracer::ENTITY)->delete();
+    $tracer->trace('1001');
+
+    expect(substr((string) DB::table(InvoiceStore::TRACES)->value('next_check_at'), 0, 16))->toBe('2026-12-29 10:00');
+});
