@@ -1,0 +1,409 @@
+<?php
+
+use Carbon\Carbon;
+use Elcreator\aDolibarr\aDolibarrServiceProvider;
+use Elcreator\aDolibarr\Invoices\InvoiceReader;
+use Elcreator\aDolibarr\Invoices\InvoiceStore;
+use Elcreator\aDolibarr\Invoices\InvoiceTracer;
+use Elcreator\aDolibarr\Invoices\MoneyReporter;
+use Elcreator\aDolibarr\Orders\OrderExporter;
+use Elcreator\aDolibarr\Orders\OrderExportSettings;
+use Elcreator\aDolibarr\Reconciliation\OrderAccess;
+use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Illuminate\Support\Facades\DB;
+
+// The payments and credit notes of an order's invoices, reported to aFina's money ledger. Uses the fakes of InvoiceTraceTest.php and OrderExportTest.php.
+
+beforeEach(function () {
+    MoneyReporter::supported() || $this->markTestSkipped('The money ledger needs aFina 0.1.82.');
+    $this->app = adolibarrBoot();
+    Carbon::setTestNow('2026-12-22 10:00:00');
+    $this->dolibarr = new AdolibarrFakeInvoices();
+    $this->app->instance('app', $this->app);
+    $this->app->singleton(SubscriptionRegistry::class);
+    $this->app->singleton(EventPublisher::class, fn ($app) => new OutboxPublisher($app->make(SubscriptionRegistry::class), 'local'));
+    $this->app->singleton(ProviderRegistry::class);
+    $this->app->make(ProviderRegistry::class)->registerInternalSource(MoneyReporter::SOURCE);
+    $this->ledger = $this->app->make(ExternalMoneyLedger::class);
+    // Shop totals in minor units by order id; an order that is not here cannot be read.
+    $this->due = ['1001' => 10000, '1002' => 5000];
+    $this->tracer = function (string $currency = 'EUR', ?bool $detaches = null): InvoiceTracer {
+        $shop = fn (string $id) => isset($this->due[$id]) ? ['source' => 'scommerce', 'total' => new Money($this->due[$id], $currency)] : null;
+
+        return new InvoiceTracer(new SyncScope(ADOLIBARR_INV_CONN, 'live'), new InvoiceReader(adolibarrClient($this->dolibarr->http())), new ExternalReferenceRepository(),
+            new InvoiceStore(), detaches: $detaches, money: new MoneyReporter($this->ledger, new ExternalReferenceRepository(), $shop));
+    };
+    $this->movements = fn (): array => DB::table(ExternalMoneyLedger::TABLE)->orderBy('id')->get(['kind', 'remote_id', 'allocation_id', 'amount_minor', 'state', 'code', 'source'])
+        ->map(static fn ($row) => (array) $row)->all();
+    $this->events = fn (): int => DB::table(ExternalMoneyLedger::EVENTS)->count();
+
+    // Order 1001 with one open invoice of its whole total.
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+function adolibarrPay(string $amount, ?string $ref, ?string $type = 'VIR', mixed $date = '2026-12-07 23:30:00'): array
+{
+    return ['amount' => $amount, 'type' => $type, 'date' => $date, 'num' => '', 'ref' => $ref, 'ref_ext' => null, 'fk_bank_line' => '5'];
+}
+
+it('reports a partial payment and a credit note once, and withdraws what a complete list no longer shows', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $this->dolibarr->payments['10'] = [adolibarrPay('40.00000000', 'PAY2612-0001')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $first = ($this->movements)();
+
+    expect($first)->toHaveCount(2)
+        ->and($first[0])->toBe(['kind' => 'payment', 'remote_id' => 'PAY2612-0001', 'allocation_id' => '10', 'amount_minor' => 4000, 'state' => 'review',
+            'code' => 'EXTERNAL_MONEY_PARTIAL', 'source' => 'dolibarr'])
+        ->and($first[1])->toMatchArray(['kind' => 'credit', 'remote_id' => '12', 'allocation_id' => '10', 'amount_minor' => 2000, 'state' => 'review']);
+
+    // The same reading again adds nothing.
+    $events = ($this->events)();
+    $tracer->trace('1001');
+    expect(($this->movements)())->toBe($first)->and(($this->events)())->toBe($events);
+
+    // The payment list cannot be read, then lists a payment without its ref: neither says that the payment is gone.
+    foreach ([500, [adolibarrPay('40.00000000', null)]] as $answer) {
+        $this->dolibarr->payments['10'] = $answer;
+        $tracer->trace('1001');
+        expect(array_column(($this->movements)(), 'state'))->toBe(['review', 'review']);
+    }
+
+    // The accountant removed the payment and abandoned the credit note: withdrawn once.
+    $this->dolibarr->payments['10'] = [];
+    $this->dolibarr->invoices['12']['status'] = '3';
+    $tracer->trace('1001');
+    $events = ($this->events)();
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['deallocated', 'reversed'])
+        ->and(($this->events)())->toBe($events)
+        ->and(DB::table(MoneyReporter::TABLE)->count())->toBe(0);
+});
+
+it('counts a payment of what the order owes for it, with its day and method', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    ($this->tracer)()->trace('1001');
+    $row = DB::table(ExternalMoneyLedger::TABLE)->first();
+
+    expect($row->state)->toBe('adopted')->and($row->order_local_id)->toBe('1001')->and($row->method_code)->toBe('bank_transfer')
+        ->and(substr((string) $row->occurred_at, 0, 10))->toBe('2026-12-07')
+        ->and($this->ledger->position(new OrderIdentity('live', 'scommerce', '1001'), 'EUR', 10000)->openMinor)->toBe(0)
+        ->and(DB::table('afina_payments')->value('provider'))->toBe('dolibarr');
+});
+
+it('keeps a credit note out of the cash', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-100.00000000']);
+    ($this->tracer)()->trace('1001');
+    $position = $this->ledger->position(new OrderIdentity('live', 'scommerce', '1001'), 'EUR', 10000);
+
+    expect($position->creditMinor)->toBe(10000)->and($position->cashMinor)->toBe(0)->and(DB::table('afina_payments')->count())->toBe(0);
+});
+
+it('takes a payment type it does not know as other, never cash, and adds up the rows of one payment', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('30.00000000', 'PAY-1', 'PPL'), adolibarrPay('10.00000000', 'PAY-1', 'PPL'), adolibarrPay('5.00000000', 'PAY-2', 'LIQ'),
+        adolibarrPay('-5.00000000', 'PAY-3')];
+    ($this->tracer)()->trace('1001');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->orderBy('id')->get(['remote_id', 'amount_minor', 'method_code'])->map(static fn ($r) => array_values((array) $r))->all())
+        ->toBe([['PAY-1', 4000, 'other'], ['PAY-2', 500, 'cash']]);
+});
+
+it('does not report a credit note, deposit or excess the invoice absorbed as a payment', function (string $type) {
+    // The shape of Dolibarr 20.0.4 for a discount in the payment list: no ref_ext and no bank line.
+    $this->dolibarr->payments['10'] = [['amount' => '20.00000000', 'type' => $type, 'date' => '2026-12-07 10:00:00', 'num' => '', 'ref' => 'AV2612-0001']];
+    $this->dolibarr->invoice('12', '0', [], '0', 2, ['type' => '2', 'fk_facture_source' => '10', 'ref' => 'AV2612-0001', 'total_ttc' => '-20.00000000']);
+    ($this->tracer)()->trace('1001');
+
+    expect(array_map(static fn (array $m) => [$m['kind'], $m['remote_id'], $m['amount_minor']], ($this->movements)()))->toBe([['credit', '12', 2000]]);
+})->with(['(CREDIT_NOTE)', '(DEPOSIT)', '(EXCESS RECEIVED)', '(EXCESS RECEIVED) (1)']);
+
+it('reports a consolidated invoice only once every order Dolibarr lists for it is bound, for a person to choose', function () {
+    adolibarrInvoiceExport('1002', '3');
+    $this->dolibarr->order('3', ['10']);
+    $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '0', 2);
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0007')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+
+    // It fits the first order exactly, but the second one is not bound yet.
+    expect(($this->movements)())->toBe([]);
+
+    $tracer->trace('1002');
+    $candidates = array_column(json_decode((string) DB::table(ExternalMoneyLedger::TABLE)->value('candidates'), true), 'id');
+    sort($candidates);
+
+    expect(($this->movements)())->toHaveCount(1)->and(($this->movements)()[0]['code'])->toBe('EXTERNAL_MONEY_AMBIGUOUS')->and($candidates)->toBe(['1001', '1002']);
+});
+
+it('reports nothing while Dolibarr does not say which orders the invoice has, or lists one that was never exported', function (mixed $linked) {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    $this->dolibarr->invoices['10']['linkedObjectsIds'] = $linked;
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->movements)())->toBe([]);
+})->with(['not said' => [null], 'no list' => [['commande' => '2']], 'an order of its own' => [['commande' => ['1' => '2', '2' => '99']]]]);
+
+it('reports an invoice a manager linked, which lists no order', function () {
+    $this->dolibarr->order('2', []);
+    $this->dolibarr->invoices['10']['linkedObjectsIds'] = [];
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    ($this->tracer)()->link('1001', '10', 'admin', '');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['adopted']);
+});
+
+it('leaves out an order Dolibarr unlinked from the invoice', function (?bool $detaches) {
+    adolibarrInvoiceExport('1002', '3');
+    $this->dolibarr->order('3', ['10']);
+    $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '150.00000000');
+    $tracer = ($this->tracer)(detaches: $detaches);
+    $tracer->trace('1001');
+    $tracer->trace('1002');
+    $this->dolibarr->order('3', []);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '0', 2);
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    $tracer->trace('1002');
+    $tracer->trace('1001');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->value('order_local_id'))->toBe('1001')
+        ->and(($this->movements)()[0]['state'])->toBe('adopted');
+})->with(['as this aFina does it' => [null], 'only marked, on an aFina before 0.1.84' => [false]]);
+
+it('leaves out an unlinked order that was not read again yet, but keeps one a manager linked', function (?bool $detaches, bool $manual) {
+    adolibarrInvoiceExport('1002', '3');
+    $this->dolibarr->order('3', ['10']);
+    $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '150.00000000');
+    $tracer = ($this->tracer)(detaches: $detaches);
+    $tracer->trace('1001');
+    $tracer->trace('1002');
+    $manual && $tracer->link('1002', '10', 'admin', '');
+    $this->dolibarr->order('3', []);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '0', 2);
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    // Order 1002 still has its binding of the reading before.
+    $tracer->trace('1001');
+    $row = DB::table(ExternalMoneyLedger::TABLE)->first();
+    $candidates = array_column(json_decode((string) $row->candidates, true) ?? [], 'id');
+    sort($candidates);
+
+    // An adopted movement names its order; its candidates are cleared.
+    expect([$row->state, $row->code, $row->order_local_id, $candidates])
+        ->toBe($manual ? ['review', 'EXTERNAL_MONEY_AMBIGUOUS', null, ['1001', '1002']] : ['adopted', null, '1001', []]);
+})->with(['as this aFina does it' => [null], 'only marked, on an aFina before 0.1.84' => [false]])->with(['linked by Dolibarr' => [false], 'linked by a manager' => [true]]);
+
+it('withdraws nothing when the invoice was deleted', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    unset($this->dolibarr->invoices['10']);
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['adopted'])->and(DB::table(MoneyReporter::TABLE)->count())->toBe(1);
+});
+
+it('still withdraws a payment removed after a reading that could show only a part of the list', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('30.00000000', 'PAY-1'), adolibarrPay('20.00000000', 'PAY-2')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    // The amount of PAY-2 is unreadable once: the stored list then holds PAY-1 only.
+    $this->dolibarr->payments['10'] = [adolibarrPay('30.00000000', 'PAY-1'), adolibarrPay('?', 'PAY-2')];
+    $tracer->trace('1001');
+    expect(array_column(($this->movements)(), 'state'))->toBe(['review', 'review']);
+
+    $this->dolibarr->payments['10'] = [adolibarrPay('30.00000000', 'PAY-1')];
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state', 'remote_id'))->toBe(['PAY-1' => 'review', 'PAY-2' => 'deallocated']);
+});
+
+it('withdraws a payment the list still shows with nothing left allocated', function (array $rows) {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY-1'), adolibarrPay('5.00000000', 'PAY-2')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $open = fn () => $this->ledger->position(new OrderIdentity('live', 'scommerce', '1001'), 'EUR', 10000)->openMinor;
+    expect($open())->toBe(0);
+
+    // Beside a row without a ref the list is incomplete: that row may be a part of PAY-1.
+    $this->dolibarr->payments['10'] = [...$rows, adolibarrPay('5.00000000', 'PAY-2'), adolibarrPay('100.00000000', null)];
+    $tracer->trace('1001');
+    expect($open())->toBe(0);
+
+    $this->dolibarr->payments['10'] = [...$rows, adolibarrPay('5.00000000', 'PAY-2')];
+    $tracer->trace('1001');
+    $events = ($this->events)();
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state', 'remote_id'))->toBe(['PAY-1' => 'deallocated', 'PAY-2' => 'review'])
+        ->and($open())->toBe(10000)
+        ->and(($this->events)())->toBe($events)
+        ->and(DB::table(MoneyReporter::TABLE)->pluck('remote_id')->all())->toBe(['PAY-2']);
+})->with([
+    'zero' => [[adolibarrPay('0.00000000', 'PAY-1')]],
+    'negative' => [[adolibarrPay('-10.00000000', 'PAY-1')]],
+    'rows that cancel out' => [[adolibarrPay('100.00000000', 'PAY-1'), adolibarrPay('-100.00000000', 'PAY-1')]],
+]);
+
+it('withdraws a credit note the list still shows with nothing on it', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $this->dolibarr->invoices['12']['total_ttc'] = '0.00000000';
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['reversed'])->and(DB::table(MoneyReporter::TABLE)->count())->toBe(0);
+});
+
+it('reports no payment while the amount of any row cannot be read, but still a credit note', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('?', 'PAY-1')];
+    ($this->tracer)()->trace('1001');
+
+    expect(array_column(($this->movements)(), 'kind'))->toBe(['credit']);
+});
+
+it('does not lower a payment already counted when one of its rows cannot be read', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('40.00000000', 'PAY-1')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $before = ($this->movements)();
+    $events = ($this->events)();
+    $this->dolibarr->payments['10'][1]['amount'] = '?';
+    $tracer->trace('1001');
+
+    expect($before[0])->toMatchArray(['amount_minor' => 10000, 'state' => 'adopted'])
+        ->and(($this->movements)())->toBe($before)->and(($this->events)())->toBe($events);
+});
+
+it('reports no payment while any row has no ref, but still a credit note', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('40.00000000', null)];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    expect(array_column(($this->movements)(), 'kind'))->toBe(['credit']);
+
+    // The next reading names it: the payment is reported whole.
+    $this->dolibarr->payments['10'][1]['ref'] = 'PAY-1';
+    $tracer->trace('1001');
+    expect(array_column(($this->movements)(), 'amount_minor', 'kind'))->toBe(['credit' => 2000, 'payment' => 10000]);
+});
+
+it('does not lower a payment already counted when one of its rows lost its ref', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('40.00000000', 'PAY-1')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $before = ($this->movements)();
+    $events = ($this->events)();
+    $this->dolibarr->payments['10'][1]['ref'] = null;
+    $tracer->trace('1001');
+
+    expect($before[0])->toMatchArray(['amount_minor' => 10000, 'state' => 'adopted'])
+        ->and(($this->movements)())->toBe($before)->and(($this->events)())->toBe($events);
+});
+
+it('still reports a payment beside an absorbed discount that has no ref', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('40.00000000', 'PAY-1'), adolibarrPay('20.00000000', null, '(DEPOSIT)')];
+    ($this->tracer)()->trace('1001');
+
+    expect(array_column(($this->movements)(), 'amount_minor', 'remote_id'))->toBe(['PAY-1' => 4000]);
+});
+
+it('tries a withdrawal the ledger could not take again at the next reading', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $this->dolibarr->payments['10'] = [];
+    DB::statement('ALTER TABLE ' . ExternalMoneyLedger::EVENTS . ' RENAME TO away');
+    $trace = $tracer->trace('1001');
+
+    expect($trace->state)->toBe(InvoiceTracer::LINKED)->and(($this->movements)()[0]['state'])->toBe('adopted');
+
+    DB::statement('ALTER TABLE away RENAME TO ' . ExternalMoneyLedger::EVENTS);
+    $tracer->trace('1001');
+
+    expect(($this->movements)()[0]['state'])->toBe('deallocated');
+});
+
+it('finishes the reading when the ledger refuses a report, and reports again once it can', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    $this->app->forgetInstance(ProviderRegistry::class);
+    $this->ledger = $this->app->make(ExternalMoneyLedger::class); // without the source
+    $tracer = ($this->tracer)();
+
+    expect($tracer->trace('1001')->state)->toBe(InvoiceTracer::LINKED)->and($tracer->view('1001')['balance']['paid_minor'])->toBe(10000)
+        ->and(($this->movements)())->toBe([]);
+
+    $this->app->make(ProviderRegistry::class)->registerInternalSource(MoneyReporter::SOURCE);
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['adopted']);
+});
+
+it('reports nothing the ledger could keep without a note of it, and goes on once the table is there', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    DB::statement('ALTER TABLE ' . MoneyReporter::TABLE . ' RENAME TO away');
+
+    expect(($this->tracer)()->trace('1001')->state)->toBe(InvoiceTracer::LINKED)->and(($this->movements)())->toBe([]);
+
+    DB::statement('ALTER TABLE away RENAME TO ' . MoneyReporter::TABLE);
+    ($this->tracer)()->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['adopted']);
+});
+
+it('never adopts money in another currency than the order, or for an order the shop cannot show', function (string $currency, array $due, string $code) {
+    $this->due = $due;
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    ($this->tracer)($currency)->trace('1001');
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'review', 'code' => $code]);
+})->with(['another currency' => ['USD', ['1001' => 10000], 'EXTERNAL_MONEY_UNMATCHED'], 'no order' => ['EUR', [], 'EXTERNAL_MONEY_OPEN_UNKNOWN']]);
+
+it('names each order with the source it was exported from', function () {
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding(new ReferenceQuery('dolibarr', OrderExporter::ENTITY, 'order', '1001', ADOLIBARR_INV_CONN, 'live'), '2',
+        ['state' => 'validated', 'verified' => true, 'commerce_source' => 'othershop']));
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    ($this->tracer)()->trace('1001');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->value('commerce_source'))->toBe('othershop');
+});
+
+it('reports only when the site switched it on', function (array $invoices, int $reported) {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    $shop = new AdolibarrFakeShop();
+    $shop->orders['1001'] = new OrderSnapshot(...(['total' => new Money(10000, 'EUR')] + get_object_vars(adolibarrOrder())));
+    $access = new OrderAccess(new SyncScope(ADOLIBARR_INV_CONN, 'live'), OrderExportSettings::fromConfig([]), fn () => adolibarrClient($this->dolibarr->http()), static fn () => $shop);
+    InvoiceTracer::make($access, $this->app, ['invoices' => $invoices])->trace('1001');
+
+    expect(DB::table(ExternalMoneyLedger::TABLE)->where('state', 'adopted')->count())->toBe($reported)
+        ->and(DB::table(MoneyReporter::TABLE)->count())->toBe($reported);
+})->with(['default' => [(require __DIR__ . '/../../config/aDolibarr.php')['invoices'], 0], 'an older config' => [[], 0], 'on' => [['report_money' => true], 1]]);
+
+it('registers the source of adopted money with the provider, whenever the registry appears', function (bool $before) {
+    $this->app->forgetInstance(ProviderRegistry::class);
+    $this->app->singleton(ProviderRegistry::class);
+    $before && $this->app->make(ProviderRegistry::class);
+    (new aDolibarrServiceProvider($this->app))->register();
+
+    expect($this->app->make(ProviderRegistry::class)->hasInternalSource('dolibarr'))->toBeTrue();
+})->with(['before' => [true], 'after' => [false]]);
+
+it('works without the money ledger of a newer aFina', function () {
+    expect(MoneyReporter::supported('Elcreator\aFina\Finance\External\NoSuchLedger'))->toBeFalse()->and(MoneyReporter::supported())->toBeTrue();
+});
