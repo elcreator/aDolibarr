@@ -13,6 +13,7 @@ use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Orders\OrderPaymentsReader;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliationSource;
@@ -204,7 +205,8 @@ class aDolibarrServiceProvider extends ServiceProvider
             $hmacKey = (string) ($config['identity']['hmac_key'] ?? '');
             $customers = new CustomerSync($client, $references, $runner, $scope, $hmacKey !== '' ? $hmacKey : hash('sha256', 'adolibarr/guest/' . $scope->connectionId));
             $details = $app->bound(OrderDetailsReader::class) ? $app->make(OrderDetailsReader::class) : null;
-            $builder = new OrderLineBuilder(new ProductIdentity($client, $references, $mappings, $products, $scope), $mappings, $scope, $settings, $details);
+            $builder = new OrderLineBuilder(new ProductIdentity($client, $references, $mappings, $products, $scope), $mappings, $scope, $settings, $details,
+                new OrderPaymentsReader($mappings, $scope));
 
             return new OrderExporter($client, $shop, $customers, $builder, $references, $runner, $scope, $settings, OrderReconciliation::make($app, $access));
         };

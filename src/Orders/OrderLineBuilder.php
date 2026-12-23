@@ -24,6 +24,9 @@ use Elcreator\aFina\Mappings\MappingValue;
  * vouchers go to their own Dolibarr product at 0 %. When the shop stored order totals, the
  * tax and grand total Dolibarr will compute must match them. Reference, line taxes and totals
  * come from the kernel snapshot; a bound OrderDetailsReader may override them.
+ *
+ * A single-purpose or promotional gift card that paid the order adds lines after that check
+ * (voucherUseLines()).
  */
 final class OrderLineBuilder
 {
@@ -32,6 +35,9 @@ final class OrderLineBuilder
     public const TAX_RATE = 'tax_rate';
     public const TAX_CODE = 'tax_code';
     public const VOUCHER_PRODUCT = 'voucher_product';
+
+    /** `single_purpose` or `promotional` => the Dolibarr product of the lines a card's use adds. */
+    public const VOUCHER_USE = 'voucher_use';
     public const WAREHOUSE = 'warehouse';
 
     /** The order rate of the order being built; looked up only when a line needs it. */
@@ -43,6 +49,7 @@ final class OrderLineBuilder
         private SyncScope $scope,
         private OrderExportSettings $settings,
         private ?OrderDetailsReader $details = null,
+        private ?OrderPaymentsReader $payments = null,
     ) {
     }
 
@@ -57,13 +64,15 @@ final class OrderLineBuilder
         $details = OrderDetails::fromSnapshot($order);
         $details = $this->details === null ? $details : $details->overlay($this->details->read($order));
         $this->orderRate = null;
+        $payments = $this->payments?->read($order, $paymentMethod) ?? new OrderPayments($paymentMethod);
         $lines = [];
+        $sold = [];
         $rates = [];
         $gross = new Money(0, $order->currency);
 
         foreach ($order->lines as $index => $line) {
             if ($this->isVoucher($line, $index, $details)) {
-                $lines[] = $this->voucherLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
+                $lines[] = $sold[] = $this->voucherLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
             } else {
                 $lines[] = $item = $this->itemLine($order, $line, $index, $details->lineTaxes[$index] ?? null);
                 $includesTax = $this->includesTax($details->lineTaxes[$index] ?? null);
@@ -106,6 +115,9 @@ final class OrderLineBuilder
             $this->reconcile($lines, $details->totals, $order->currency);
         }
 
+        // After the check: the shop's totals do not know how a card is treated.
+        array_push($lines, ...$this->voucherUseLines($order, $lines, $sold, $payments));
+
         $warehouse = $this->settings->autoValidate ? (int) $this->mapped(self::WAREHOUSE, $this->settings->defaultWarehouse, 'UNMAPPED_WAREHOUSE') : null;
         // The shop's business number; the order id stands in while the snapshot has none. Identity stays on ref_ext.
         $reference = trim((string) $details->reference);
@@ -116,11 +128,11 @@ final class OrderLineBuilder
             'date' => Carbon::parse($order->createdAt)->getTimestamp(),
             'ref_client' => $reference,
             'ref_ext' => self::refExt($this->scope, $order->localId),
-            'mode_reglement_id' => (int) $this->mapped(self::PAYMENT_METHOD, $paymentMethod, 'UNMAPPED_PAYMENT_METHOD'),
+            'mode_reglement_id' => $payments->method === null ? null : (int) $this->mapped(self::PAYMENT_METHOD, $payments->method, 'UNMAPPED_PAYMENT_METHOD'),
             'shipping_method_id' => $delivers ? (int) $this->mapped(self::SHIPPING_METHOD, (string) ($order->shipping['method'] ?? ''), 'UNMAPPED_SHIPPING_METHOD') : null,
             'warehouse_id' => $warehouse,
-            'note_public' => $this->render($this->settings->notePublicTemplate, $order, $paymentMethod, $reference),
-            'note_private' => $this->render($this->settings->notePrivateTemplate, $order, $paymentMethod, $reference),
+            'note_public' => $this->render($this->settings->notePublicTemplate, $order, (string) $payments->method, $reference),
+            'note_private' => $this->render($this->settings->notePrivateTemplate, $order, (string) $payments->method, $reference),
         ], static fn ($v) => $v !== null && $v !== '');
 
         return new DolibarrOrderDraft($header, self::rank($lines), $warehouse);
@@ -247,9 +259,7 @@ final class OrderLineBuilder
         }
 
         usort($rates, static fn (array $a, array $b) => $b['gross'] <=> $a['gross']);
-        $weight = array_sum(array_column($rates, 'gross'));
-        $shares = array_map(static fn (array $r) => (int) round($diff->amount_minor * $r['gross'] / $weight), $rates);
-        $shares[0] += $diff->amount_minor - array_sum($shares);
+        $shares = self::shares($diff->amount_minor, $rates);
         $out = [];
 
         foreach ($rates as $i => $r) {
@@ -259,6 +269,137 @@ final class OrderLineBuilder
         }
 
         return $out;
+    }
+
+    /**
+     * An amount split by the gross of each rate; the first rate takes the rounding.
+     *
+     * @param non-empty-list<array{gross: int}> $rates largest first
+     * @return list<int>
+     */
+    private static function shares(int $amount, array $rates): array
+    {
+        $weight = array_sum(array_column($rates, 'gross'));
+        $shares = array_map(static fn (array $r) => (int) round($amount * $r['gross'] / $weight), $rates);
+        $shares[0] += $amount - array_sum($shares);
+
+        return $shares;
+    }
+
+    /**
+     * The lines the use of gift cards adds. A promotional card lowers the price: a discount, split by rate like an
+     * adjustment. A single-purpose card was taxed when it was sold (docs/legal-basis.md, LB-VOUCHER-SPV): the part it
+     * paid is taken off at the rate of the goods and put back at 0 %, so the order total stays and its tax falls. Any
+     * other card is a plain payment and adds none. Gift cards sold in the order are never discounted or paid with these.
+     *
+     * @param list<array<string, mixed>> $lines all lines of the order
+     * @param list<array<string, mixed>> $sold those of them that sell a gift card
+     * @return list<array<string, mixed>>
+     * @throws SyncFailure
+     */
+    private function voucherUseLines(OrderSnapshot $order, array $lines, array $sold, OrderPayments $payments): array
+    {
+        $currency = $order->currency;
+        $promotional = $payments->used(VoucherUse::PROMOTIONAL);
+        $single = $payments->used(VoucherUse::SINGLE_PURPOSE);
+
+        if ($promotional + $single === 0) {
+            return [];
+        }
+
+        $allowed = max(count($lines), $this->minor($this->settings->totalTolerance, $currency));
+        $groups = [];
+        $due = 0;
+
+        foreach ($lines as $line) {
+            $gross = array_sum(self::computed($line, $currency));
+            $due += $gross;
+
+            if (!in_array($line, $sold, true)) {
+                $code = (string) ($line['vat_src_code'] ?? '');
+                $groups[$line['tva_tx'] . '|' . $code] ??= ['rate' => (float) $line['tva_tx'], 'code' => $code, 'gross' => 0];
+                $groups[$line['tva_tx'] . '|' . $code]['gross'] += $gross;
+            }
+        }
+
+        // aFina may not know of money that went back onto a card (aVoucher keeps that to itself), so an order paid
+        // more than once over does not say which card still counts.
+        $undecided = $payments->undecided();
+
+        if ($undecided !== null && $payments->paidMinor > $due + $allowed) {
+            throw OrderPaymentsReader::waits('VOUCHER_USE_UNPLACED', sprintf('The payments of order %s (%s) exceed its lines (%s), so gift card payment %s may have been returned.',
+                $order->localId, $this->decimal($payments->paidMinor, $currency), $this->decimal($due, $currency), $undecided->paymentId), $undecided->paymentId);
+        }
+
+        $groups = array_values(array_filter($groups, static fn (array $g) => $g['gross'] > 0));
+        usort($groups, static fn (array $a, array $b) => $b['gross'] <=> $a['gross']);
+        $out = [];
+
+        if ($promotional > 0) {
+            $total = array_sum(array_column($groups, 'gross'));
+            $this->fits($order, $promotional, $total, $allowed);
+            $product = $this->voucherUse(VoucherUse::PROMOTIONAL)['id'];
+
+            foreach ($groups === [] ? [] : self::shares(min($promotional, $total), $groups) as $i => $share) {
+                if ($share !== 0) {
+                    $out[] = $this->serviceLine($product, $this->settings->promotionalLabel, new Money(-$share, $currency), $groups[$i]['rate'], true,
+                        'evo:line:promotional:' . ($i + 1), $groups[$i]['code']);
+                    $groups[$i]['gross'] -= $share;
+                }
+            }
+        }
+
+        // Nothing taxed: there is no tax to leave out.
+        if ($single === 0 || array_filter($groups, static fn (array $g) => $g['rate'] > 0) === []) {
+            return $out;
+        }
+
+        $use = $this->voucherUse(VoucherUse::SINGLE_PURPOSE);
+        $at = $use['rate'] === null ? $groups : array_values(array_filter($groups, static fn (array $g) => $g['rate'] === $use['rate']));
+
+        if (count($at) !== 1) {
+            $rates = implode(', ', array_map(static fn (array $g) => rtrim($g['rate'] . ' ' . $g['code']), $groups));
+
+            throw new SyncFailure('VOUCHER_USE_UNPLACED', "Order {$order->localId} has lines at {$rates} %; which of them the single-purpose gift card paid is not known.",
+                true, self::VOUCHER_USE . ':' . VoucherUse::SINGLE_PURPOSE);
+        }
+
+        $this->fits($order, $single, $at[0]['gross'], $allowed);
+        $amount = min($single, $at[0]['gross']);
+
+        return $at[0]['rate'] > 0 && $amount > 0 ? [
+            ...$out,
+            $this->serviceLine($use['id'], $this->settings->singlePurposeLabel, new Money(-$amount, $currency), $at[0]['rate'], true, 'evo:line:single_purpose:taxed', $at[0]['code']),
+            $this->serviceLine($use['id'], $this->settings->singlePurposeLabel, new Money($amount, $currency), 0.0, true, 'evo:line:single_purpose:untaxed', $use['code']),
+        ] : $out;
+    }
+
+    /** @throws SyncFailure when the cards paid more than the lines they can pay */
+    private function fits(OrderSnapshot $order, int $amount, int $lines, int $allowed): void
+    {
+        if ($amount > $lines + $allowed) {
+            throw new SyncFailure('VOUCHER_USE_UNPLACED', sprintf('The gift cards paid %s of order %s, more than the lines they can pay (%s).',
+                $this->decimal($amount, $order->currency), $order->localId, $this->decimal($lines, $order->currency)));
+        }
+    }
+
+    /**
+     * The mapped Dolibarr product of a card's use; for a single-purpose card also the rate it was sold at and the VAT
+     * code of the untaxed line, if given.
+     *
+     * @return array{id: int, rate: ?float, code: string}
+     * @throws SyncFailure
+     */
+    private function voucherUse(string $treatment): array
+    {
+        $value = $this->mapping(self::VOUCHER_USE, $treatment)?->value;
+        $value = is_array($value) ? $value : ['id' => $value];
+
+        if (!is_numeric($value['id'] ?? null) || (int) $value['id'] <= 0) {
+            throw new SyncFailure('UNMAPPED_VOUCHER_USE', "No Dolibarr product is mapped for the use of a {$treatment} gift card.", true, self::VOUCHER_USE . ':' . $treatment);
+        }
+
+        return ['id' => (int) $value['id'], 'rate' => is_numeric($value['rate'] ?? null) ? (float) $value['rate'] : null, 'code' => trim((string) ($value['vat_src_code'] ?? ''))];
     }
 
     private function isVoucher(OrderLine $line, int $index, OrderDetails $details): bool

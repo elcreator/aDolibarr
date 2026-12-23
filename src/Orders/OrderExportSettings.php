@@ -43,6 +43,8 @@ final readonly class OrderExportSettings
         // sCommerce sOrder::ORDER_STATUS_CANCELED and sOrder::PAYMENT_STATUS_REFUNDED.
         public array $cancelStatuses = [9],
         public array $refundedStatuses = [6],
+        public string $singlePurposeLabel = 'Single-purpose gift card, taxed when sold (EVO)',
+        public string $promotionalLabel = 'Promotional gift card (EVO)',
     ) {
         $allowed = [
             'unmapped_line' => [$unmappedLine, ['fail', 'free_text']],
@@ -95,6 +97,8 @@ final readonly class OrderExportSettings
             (bool) ($order['cancel_on_refund'] ?? $defaults->cancelOnRefund),
             array_values(array_map('intval', (array) ($order['cancel_statuses'] ?? $defaults->cancelStatuses))),
             array_values(array_map('intval', (array) ($order['refunded_statuses'] ?? $defaults->refundedStatuses))),
+            (string) ($order['single_purpose_label'] ?? $defaults->singlePurposeLabel),
+            (string) ($order['promotional_label'] ?? $defaults->promotionalLabel),
         );
     }
 

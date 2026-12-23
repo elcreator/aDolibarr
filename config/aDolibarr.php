@@ -64,6 +64,10 @@ return [
         // SKUs of multi-purpose vouchers (gift cards); a trailing * matches a prefix, e.g. 'GIFT-*'.
         // Their lines go to the product of the voucher_product mapping (SKU, then *) at 0 % VAT.
         'voucher_skus' => [],
+        // Labels of the lines a gift card's use adds: a card taxed when it was sold, and a promotional card (a discount).
+        // Their Dolibarr products come from the voucher_use mapping (single_purpose, promotional).
+        'single_purpose_label' => 'Single-purpose gift card, taxed when sold (EVO)',
+        'promotional_label' => 'Promotional gift card (EVO)',
         // Dolibarr product refs of the shipping and the adjustment lines; both must be linked.
         'shipping_product_ref' => 'SHIPPING',
         'adjustment_product_ref' => 'ADJUSTMENT',
