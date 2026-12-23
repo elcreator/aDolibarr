@@ -45,6 +45,7 @@ use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingQuery;
@@ -2591,6 +2592,28 @@ it('ignores a card that paid a record of another type with the same id', functio
 
     expect(($stack->run)()->succeeded)->toBe(1)
         ->and($stack->sent)->toEqual(adolibarrExpectedCreate());
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('finds a card payment behind more failed attempts than one page of payments holds', function () {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->card)('24.00', 'promotional');
+    ($stack->run)();
+    $failed = array_map(static fn (int $i) => ['uuid' => IntegrationEvent::newId(), 'connection_id' => 'demo', 'provider' => 'mock', 'account_key' => 'acct_demo',
+        'environment' => 'live', 'collection_owner' => 'external', 'commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => '1001', 'context' => '{}',
+        'amount_minor' => 1920, 'currency' => 'EUR', 'ledger_kind' => 'final', 'method_code' => 'card', 'status' => 'failed', 'create_operation_key' => "failed-{$i}",
+        'created_at' => Carbon::now(), 'updated_at' => Carbon::now()], range(1, PaymentQueries::MAX_LIMIT));
+
+    foreach (array_chunk($failed, 40) as $rows) {
+        DB::table('afina_payments')->insert($rows);
+    }
+
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)(1920);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -20.0, 20.0, '']]);
 })->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
 
 it('leaves an order without VAT as it is when a single-purpose card paid it', function () {

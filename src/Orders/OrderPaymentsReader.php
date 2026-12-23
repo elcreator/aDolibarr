@@ -49,10 +49,7 @@ final class OrderPaymentsReader
             return new OrderPayments($method);
         }
 
-        $payments = array_values(array_filter(
-            ($this->payments ??= new PaymentQueries())->forOrder($order->localId, $this->scope->environment, $order->source, OrderIdentity::of($order)->localType, PaymentQueries::MAX_LIMIT),
-            static fn (PaymentRecord $p) => $p->capturedMinor > $p->refundedMinor,
-        ));
+        $payments = array_values(array_filter($this->payments($order), static fn (PaymentRecord $p) => $p->capturedMinor > $p->refundedMinor));
 
         // Only an internal payment source, which has no connection, gives a treatment.
         if (array_filter($payments, static fn (PaymentRecord $p) => $p->connectionId === '') === []) {
@@ -86,6 +83,27 @@ final class OrderPaymentsReader
         }
 
         return new OrderPayments($method, $uses, $paid);
+    }
+
+    /** @return array<string, PaymentRecord> every payment of the order by id, newest first */
+    private function payments(OrderSnapshot $order): array
+    {
+        $this->payments ??= new PaymentQueries();
+        $type = OrderIdentity::of($order)->localType;
+        $payments = [];
+
+        for ($offset = 0; ; $offset += PaymentQueries::MAX_LIMIT) {
+            $page = $this->payments->forOrder($order->localId, $this->scope->environment, $order->source, $type, PaymentQueries::MAX_LIMIT, $offset);
+
+            foreach ($page as $payment) {
+                // By id: a payment created meanwhile shifts the pages, and none may count twice.
+                $payments[$payment->id] = $payment;
+            }
+
+            if (count($page) < PaymentQueries::MAX_LIMIT) {
+                return $payments;
+            }
+        }
     }
 
     /**
