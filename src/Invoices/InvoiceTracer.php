@@ -12,6 +12,7 @@ use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Privacy\Erasures;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceException;
@@ -177,6 +178,8 @@ final class InvoiceTracer
         $todo = $cursor === false ? $ids : array_merge(array_slice($ids, $cursor), array_filter(array_slice($ids, 0, $cursor), fn (string $id) => !in_array($id, $stored, true)));
         $resumed = json_decode((string) ($previous?->resume_progress ?? ''), true);
 
+        $unbound = false;
+
         foreach ($todo as $id) {
             // What a run read of an invoice before its bound: only that invoice goes on from it.
             $progress = is_array($resumed) && ($resumed['invoice'] ?? null) === $id ? $resumed : ['invoice' => $id];
@@ -208,7 +211,8 @@ final class InvoiceTracer
                 try {
                     $this->references->attach(new ReferenceBinding($this->binding($orderId, $id), $id, ['link' => $link]));
                 } catch (ReferenceException) {
-                    // An erased subject is never bound again; a binding other workers kept changing is bound at the next reading.
+                    // An erased subject is never bound again; any other refusal leaves the invoice out of the ledger, so the order is read again soon.
+                    $unbound = $unbound || !$this->erased($orderId, $id);
                 }
             }
 
@@ -256,7 +260,7 @@ final class InvoiceTracer
         };
 
         return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state)
-            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled)]);
+            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled && !$unbound)]);
     }
 
     /**
@@ -320,6 +324,13 @@ final class InvoiceTracer
     public function binding(string $orderId, string $invoiceId): ReferenceQuery
     {
         return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
+    }
+
+    private function erased(string $orderId, string $invoiceId): bool
+    {
+        $erasures = new Erasures();
+
+        return $erasures->isErased($orderId) || $erasures->isErased($invoiceId);
     }
 
     private function invalidate(ReferenceQuery $binding): void

@@ -801,6 +801,26 @@ it('never binds an erased subject again, and detaching its binding is no error',
     }
 })->with(['removed by the erasure' => [true], 'still live' => [false]]);
 
+it('reads an order again at the next interval, not after stale_days, when an invoice could not be bound', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '0', 2);
+    $this->dolibarr->payments['10'] = [['amount' => '100.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-0001']];
+    $tracer = adolibarrTracer($this->dolibarr);
+    // The binding is taken by another invoice, so aFina refuses the attach (the same refusal as a binding that keeps changing).
+    (new ExternalReferenceRepository())->attach(new ReferenceBinding($tracer->binding('1001', '10'), '99', ['link' => 'linked']));
+    $next = fn () => substr((string) DB::table(InvoiceStore::TRACES)->value('next_check_at'), 0, 16);
+
+    expect($tracer->trace('1001')->state)->toBe(InvoiceTracer::LINKED)
+        ->and($next())->toBe('2026-12-23 10:00');
+
+    // Bound at the next reading, the settled order waits for stale_days again.
+    DB::table('afina_external_refs')->where('entity_type', InvoiceTracer::ENTITY)->delete();
+    $tracer->trace('1001');
+
+    expect($next())->toBe('2026-12-29 10:00');
+});
+
 it('makes the credit of an invoice unknown when a credit note has no status or one it does not know', function (array $status) {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10']);
