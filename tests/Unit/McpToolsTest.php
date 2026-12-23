@@ -160,6 +160,17 @@ it('picks the only Dolibarr connection, and asks which one when there are severa
         ->and($missing->error)->toBe('not_found');
 });
 
+it('lists every mapping a gift card payment that does not fit names, without a lookup for the decision', function () {
+    adolibarrMcpDelivery(adolibarrMcpPublish('1001'), $this->consumer, ['status' => DeliveryStatus::DEAD, 'error_code' => 'VOUCHER_USE_UNPLACED',
+        'last_error' => 'RetryableIntegrationException: VOUCHER_USE_UNPLACED: x [voucher_use:single_purpose] [voucher_treatment:pay-1]']);
+
+    $missing = collect(adolibarrMcpCall(Tools\UnmappedTool::class, $this->args)['data']['missing'])->keyBy('domain');
+
+    expect($missing->keys()->sort()->values()->all())->toBe(['voucher_treatment', 'voucher_use'])
+        ->and($missing['voucher_use'])->toMatchArray(['key' => 'single_purpose', 'lookup' => 'product'])
+        ->and($missing['voucher_treatment'])->toMatchArray(['key' => 'pay-1', 'lookup' => null]);
+});
+
 it('lists the mappings the export waits for with error code, counts, sample orders and the lookup type', function () {
     $ids = adolibarrAdminFailures($this->consumer);
     $other = adolibarrMcpConnection('other-shop');
