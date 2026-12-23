@@ -48,7 +48,10 @@ final class OrderReconciliation
         private CheckpointRepository $checkpoints,
         private DeliveryQueries $deliveries,
         private OrderAccess $access,
+        private ?bool $pages = null,
     ) {
+        // aFina before 0.1.84 cannot list references: the old exports are found by their ids in Dolibarr there.
+        $this->pages ??= method_exists($this->references, 'page');
     }
 
     /** null on an aFina without reconciliation. */
@@ -251,21 +254,24 @@ final class OrderReconciliation
 
     /**
      * Records an export from before aFina kept a pair, as it was when the export verified it. Nothing happens for one
-     * that was recorded or read since.
+     * that was recorded or read since; false then.
      */
-    private function import(ExternalReference $reference): void
+    private function import(ExternalReference $reference): bool
     {
         if ($this->queries->find($this->identity($reference))?->classification !== null || !self::completed($reference)) {
-            return;
+            return false;
         }
 
         [$sent, $returned] = OrderFields::verified((array) $reference->metadata);
         $this->reconciliation->agree($this->identity($reference), OrderFields::schema(), $this->subject($reference), Observation::present($sent), Observation::present($returned), imported: true);
+
+        return true;
     }
 
     /**
-     * Takes in the exports from before aFina kept a pair, once per connection and a part in each run. aFina cannot list
-     * references but finds them by their ids in Dolibarr, so these are gone through up to the highest id an export ever had.
+     * Takes in the exports from before aFina kept a pair, once per connection and a part in each run: the references of
+     * the connection page by page, with the last id read as the checkpoint. A checkpoint of the id scan an older aFina
+     * needed, finished or not, is replaced by the first page; the scan stays for that aFina.
      *
      * @param (\Closure(): bool)|null $goOn
      */
@@ -275,7 +281,16 @@ final class OrderReconciliation
         $checkpoint = new CheckpointScope('adolibarr.reconciliation', 'import', $scope->connectionId, '', $scope->environment);
         $cursor = $this->checkpoints->get($checkpoint)->cursor ?? [];
 
-        if (($cursor['done'] ?? false) === true || ($goOn !== null && !$goOn())) {
+        // A finished id scan may have missed exports whose delivery was pruned: the paging walks once all the same.
+        $paged = $this->pages && array_key_exists('after', $cursor);
+
+        if ((($cursor['done'] ?? false) === true && ($paged || !$this->pages)) || ($goOn !== null && !$goOn())) {
+            return;
+        }
+
+        if ($this->pages) {
+            $this->importPages($paged ? (string) $cursor['after'] : '', $checkpoint, $goOn);
+
             return;
         }
 
@@ -309,6 +324,46 @@ final class OrderReconciliation
         }
 
         $this->checkpoints->locked($checkpoint, static fn () => ['id' => $at, 'to' => $to, 'done' => $at >= $to]);
+    }
+
+    /**
+     * Pages of the connection's live order references after $after, until CHUNK were taken in or $goOn says stop.
+     * Ids are random, so an export attached during the walk may land behind the cursor: it records itself when it
+     * completes, so nothing depends on the walk seeing it.
+     *
+     * @param (\Closure(): bool)|null $goOn
+     */
+    private function importPages(string $after, CheckpointScope $checkpoint, ?\Closure $goOn): void
+    {
+        $scope = $this->access->scope;
+        $done = false;
+
+        for ($page = 0, $imported = 0; $page < self::CHUNKS && $imported < self::CHUNK; $page++) {
+            if ($page > 0 && $goOn !== null && !$goOn()) {
+                break;
+            }
+
+            $references = $this->references->page(DolibarrConnector::ID, OrderExporter::ENTITY, $scope->connectionId, $scope->environment, $after, self::CHUNK);
+
+            foreach ($references as $reference) {
+                try {
+                    $imported += $this->import($reference) ? 1 : 0;
+                } catch (ReconciliationException $e) {
+                    // aFina refuses this one, such as an order linked to another shop order before; the others go on.
+                    $this->quietly(static fn () => throw $e);
+                }
+
+                $after = $reference->id;
+            }
+
+            if (count($references) < self::CHUNK) {
+                $done = true;
+
+                break;
+            }
+        }
+
+        $this->checkpoints->locked($checkpoint, static fn () => ['after' => $after, 'done' => $done]);
     }
 
     /**

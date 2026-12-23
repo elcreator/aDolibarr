@@ -12,6 +12,7 @@ use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Privacy\Erasures;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceException;
@@ -39,6 +40,14 @@ final class InvoiceTracer
     public const REVIEW_MISSING = 'INVOICE_LINK_MISSING';
     /** Another service issues the order's documents, and Dolibarr has an invoice of it too. */
     public const REVIEW_OTHER_ISSUER = 'INVOICE_OTHER_ISSUER';
+    /**
+     * A detached invoice may carry money aFina's ledger counts for the order already: the ledger keeps an adopted movement,
+     * so a person checks it. It closes only by their answer, never by a reading.
+     */
+    public const REVIEW_UNLINKED_MONEY = 'INVOICE_UNLINKED_MONEY';
+
+    /** Reason code of a binding ended because Dolibarr no longer links the invoice to the order. */
+    public const DETACH_REASON = 'dolibarr_unlinked';
 
     /**
      * @param \Closure(string $environment, string $source, string $orderId): ?string $issuer the service aFina gave the
@@ -52,7 +61,10 @@ final class InvoiceTracer
         private ?\Closure $issuer = null,
         private int $intervalHours = 24,
         private int $staleDays = 7,
+        private ?bool $detaches = null,
     ) {
+        // aFina before 0.1.84 cannot end a binding: the binding is only marked unlinked there.
+        $this->detaches ??= method_exists($this->references, 'detach');
     }
 
     /**
@@ -171,6 +183,8 @@ final class InvoiceTracer
         $todo = $cursor === false ? $ids : array_merge(array_slice($ids, $cursor), array_filter(array_slice($ids, 0, $cursor), fn (string $id) => !in_array($id, $stored, true)));
         $resumed = json_decode((string) ($previous?->resume_progress ?? ''), true);
 
+        $unbound = false;
+
         foreach ($todo as $id) {
             // What a run read of an invoice before its bound: only that invoice goes on from it.
             $progress = is_array($resumed) && ($resumed['invoice'] ?? null) === $id ? $resumed : ['invoice' => $id];
@@ -198,24 +212,58 @@ final class InvoiceTracer
             $facts ??= InvoiceFacts::gone($id);
             $link = in_array($id, $manual, true) ? 'manual' : 'linked';
 
-            if ($invoice !== null) {
-                $this->references->attach(new ReferenceBinding($this->binding($orderId, $id), $id, ['link' => $link]));
-            }
+            // An erased subject is never bound again; any other refusal leaves the invoice out of the ledger, so the order is read again soon.
+            $unbound = $invoice !== null && $this->bind($orderId, $id, $link) || $unbound;
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());
         }
 
+        // Invoices a resumed cycle skips were bound by an earlier run, which may have been refused: bind them again.
+        foreach ($known as $row) {
+            if (in_array((string) $row->invoice_id, $ids, true) && !in_array((string) $row->invoice_id, $todo, true) && in_array($row->link, ['linked', 'manual'], true)
+                && $row->invoice_status !== 'gone' && $this->references->find($this->binding($orderId, (string) $row->invoice_id))?->externalId !== (string) $row->invoice_id) {
+                $unbound = $this->bind($orderId, (string) $row->invoice_id, (string) $row->link) || $unbound;
+            }
+        }
+
         if ($linked !== null) {
-            // The binding is marked unlinked with the row (the kernel has no detach yet); a later link marks it linked again.
-            DB::transaction(function () use ($connection, $environment, $orderId, $linked) {
-                foreach ($this->store->unlink($connection, $environment, $orderId, $linked) as $id) {
-                    $this->invalidate($this->binding($orderId, $id));
+            // The binding ends with the row, which stays unlinked as history; a later link binds the invoice again.
+            DB::transaction(function () use ($connection, $environment, $orderId, $linked, &$unbound, &$previous) {
+                $marked = $this->store->unlink($connection, $environment, $orderId, $linked);
+                $rows = $this->store->links($connection, $environment, $orderId);
+
+                // The ledger keeps what it adopted on the invoice before (aFina has no call to take it off): a person checks it.
+                // Opened with the unlink, once per unlink, so no crash between them loses it.
+                if (array_filter($rows, static fn (object $row) => in_array((string) $row->invoice_id, $marked, true) && self::mayHoldMoney($row)) !== []) {
+                    $current = $this->store->trace($connection, $environment, $orderId);
+                    $previous = $current?->review_code === self::REVIEW_UNLINKED_MONEY ? $current
+                        : $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
+                            'review_revision' => (int) ($current?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
+                }
+
+                if (!$this->detaches) {
+                    foreach ($marked as $id) {
+                        $this->invalidate($this->binding($orderId, $id));
+                    }
+
+                    return;
+                }
+
+                // Every unlinked row, not only those marked now: one an older aFina only marked is detached too. Idempotent.
+                foreach ($rows as $row) {
+                    if ($row->link === 'unlinked' && !in_array((string) $row->invoice_id, $linked, true)) {
+                        // Answered live when another worker changed the binding meanwhile: the detach did not apply, so read the order again soon.
+                        $unbound = $this->references->detach($this->binding($orderId, (string) $row->invoice_id), self::DETACH_REASON)?->isLive() === true || $unbound;
+                    }
                 }
             });
         }
 
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
-        $rows = array_filter($this->store->links($connection, $environment, $orderId), fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
+        $all = $this->store->links($connection, $environment, $orderId);
+        // Once every unlinked invoice that may carry money is linked again, the money counted for the order is its own again.
+        $moneyLeft = array_filter($all, static fn (object $row) => $row->link === 'unlinked' && self::mayHoldMoney($row)) !== [];
+        $rows = array_filter($all, fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
             && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
         $invoices = count($rows);
         // An abandoned invoice is history: only an active one competes with the other service.
@@ -232,8 +280,8 @@ final class InvoiceTracer
             default => self::PENDING,
         };
 
-        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state)
-            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled)]);
+        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft)
+            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled && !$unbound)]);
     }
 
     /**
@@ -299,6 +347,25 @@ final class InvoiceTracer
         return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
     }
 
+    /** @return bool true when aFina refused the binding of a subject that is not erased */
+    private function bind(string $orderId, string $invoiceId, string $link): bool
+    {
+        try {
+            $this->references->attach(new ReferenceBinding($this->binding($orderId, $invoiceId), $invoiceId, ['link' => $link]));
+        } catch (ReferenceException) {
+            return !$this->erased($orderId, $invoiceId);
+        }
+
+        return false;
+    }
+
+    private function erased(string $orderId, string $invoiceId): bool
+    {
+        $erasures = new Erasures();
+
+        return $erasures->isErased($orderId) || $erasures->isErased($invoiceId);
+    }
+
     private function invalidate(ReferenceQuery $binding): void
     {
         $reference = $this->references->find($binding);
@@ -311,8 +378,12 @@ final class InvoiceTracer
     }
 
     /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */
-    private function review(?object $trace, string $state): array
+    private function review(?object $trace, string $state, bool $moneyLeft): array
     {
+        if ($trace?->review_code === self::REVIEW_UNLINKED_MONEY && $moneyLeft) {
+            return [];
+        }
+
         $code = match ($state) {
             self::MISSING_LINK => self::REVIEW_MISSING,
             self::OTHER_ISSUER => self::REVIEW_OTHER_ISSUER,
@@ -324,6 +395,16 @@ final class InvoiceTracer
         }
 
         return ['review_code' => $code, 'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => $code === null ? null : Carbon::now()];
+    }
+
+    /**
+     * Whether the invoice may carry a payment, credit or write-off the ledger adopted: only one read with both its payments
+     * and credit notes known, none of them, and neither paid nor abandoned, carries none.
+     */
+    public static function mayHoldMoney(object $row): bool
+    {
+        return !($row->payment_status !== InvoiceFacts::UNKNOWN && $row->credit_status !== InvoiceFacts::UNKNOWN && (string) $row->paid_minor === '0'
+            && (string) $row->credited_minor === '0' && !in_array($row->invoice_status, ['paid', 'abandoned'], true));
     }
 
     private function next(bool $settled): Carbon

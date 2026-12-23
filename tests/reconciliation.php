@@ -85,6 +85,8 @@ final class AdolibarrOrderList
     public ?Closure $shipments = null;
     /** @var list<string> filters of the lists of changes */
     public array $filters = [];
+    /** How often the highest order id was asked for. */
+    public int $highest = 0;
 
     public static function on(AdolibarrFakeDolibarr $dolibarr): self
     {
@@ -112,6 +114,8 @@ final class AdolibarrOrderList
         }
 
         if (($query['sortorder'] ?? '') === 'DESC') {
+            $this->highest++;
+
             return self::json([['id' => '7']]);
         }
 

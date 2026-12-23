@@ -7,6 +7,8 @@ use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\DolibarrOrderDraft;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Reconciliation\OrderFields;
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Delivery\PermanentIntegrationException;
 use Elcreator\aFina\Delivery\RetryableIntegrationException;
 use Elcreator\aFina\Reconciliation\Classification;
@@ -319,9 +321,10 @@ it('takes in exports from before, finds what was changed since, and looks for th
     'deleted' => [fn ($t) => $t->list->deleted = true, Reconciliation::MISSING],
 ]);
 
-it('takes in an old export of an order deleted in Dolibarr, however far its id is above the others', function (int $others) {
+it('takes in an old export of an order deleted in Dolibarr, however far its id is above the others, on an aFina that cannot list references', function (int $others) {
     ($this->export)();
     ($this->old)();
+    adolibarrScanOnly($this->stack->orders);
     $references = new ExternalReferenceRepository();
     $meta = array_diff_key(($this->meta)(), ['commerce_source' => true]);
     // Deleted in Dolibarr, so the highest order it lists is below this id by more than one chunk.
@@ -345,8 +348,109 @@ it('takes in an old export of an order deleted in Dolibarr, however far its id i
 
     ($this->poll)();
 
-    expect(adolibarrRecord('3000')?->local->entityId)->toBe('1002');
+    expect(adolibarrRecord('3000')?->local->entityId)->toBe('1002')
+        ->and($this->list->highest)->toBe(1);
 })->with(['one page' => [0], 'two pages' => [500]]);
+
+it('takes in every old export page by page across runs, each once, without asking Dolibarr or the deliveries for ids', function () {
+    ($this->export)();
+    $references = new ExternalReferenceRepository();
+    $meta = array_diff_key(($this->meta)(), ['commerce_source' => true]);
+    DB::table('afina_external_refs')->where('entity_type', OrderExporter::ENTITY)->delete();
+
+    foreach (range(1, 1200) as $n) {
+        $references->attach(new ReferenceBinding($this->stack->scope->reference(OrderExporter::ENTITY, 'order', (string) (5000 + $n)), (string) (9000 + $n), $meta));
+    }
+
+    adolibarrForgetRecords();
+    $this->list->listed = false;
+    $records = fn (): int => DB::table(ReconciliationQueries::RECORDS)->where('entity_type', OrderExporter::ENTITY)->count();
+    $counts = [];
+
+    foreach (range(1, 4) as $run) {
+        ($this->poll)();
+        $counts[] = $records();
+    }
+
+    $checkpoint = $this->app->make(CheckpointRepository::class)->get(new CheckpointScope('adolibarr.reconciliation', 'import', $this->stack->scope->connectionId, '', $this->stack->scope->environment));
+
+    expect($counts)->toBe([500, 1000, 1200, 1200])
+        ->and(adolibarrRecord('9001')?->local->entityId)->toBe('5001')
+        ->and(adolibarrRecord('10200')?->local->entityId)->toBe('6200')
+        ->and($checkpoint->cursor['done'])->toBeTrue()
+        ->and($this->list->highest)->toBe(0);
+});
+
+it('stops between pages when the run is out of time, and goes on from the last reference read', function () {
+    ($this->export)();
+    $references = new ExternalReferenceRepository();
+    $meta = array_diff_key(($this->meta)(), ['commerce_source' => true]);
+    DB::table('afina_external_refs')->where('entity_type', OrderExporter::ENTITY)->delete();
+
+    foreach (range(1, 700) as $n) {
+        $references->attach(new ReferenceBinding($this->stack->scope->reference(OrderExporter::ENTITY, 'order', (string) (5000 + $n)), (string) (9000 + $n), $meta));
+    }
+
+    adolibarrForgetRecords();
+    $this->list->listed = false;
+    $scope = new CheckpointScope('adolibarr.reconciliation', 'import', $this->stack->scope->connectionId, '', $this->stack->scope->environment);
+    $records = fn (): int => DB::table(ReconciliationQueries::RECORDS)->where('entity_type', OrderExporter::ENTITY)->count();
+    ($this->poll)();
+    // Back to the start: the first page is recorded already, so it counts for nothing and the run would read the next one.
+    $this->app->make(CheckpointRepository::class)->locked($scope, static fn () => ['after' => '', 'done' => false]);
+    $calls = 0;
+    $this->stack->orders->poll(20, 50, 7, function () use (&$calls) {
+        return ++$calls <= 1;
+    });
+    $cursor = $this->app->make(CheckpointRepository::class)->get($scope)->cursor;
+
+    expect($records())->toBe(500)
+        ->and($cursor['done'])->toBeFalse()
+        ->and($cursor['after'])->not->toBe('');
+
+    ($this->poll)();
+
+    expect($records())->toBe(700)
+        ->and($this->app->make(CheckpointRepository::class)->get($scope)->cursor['done'])->toBeTrue();
+});
+
+it('replaces a checkpoint of the old id scan by the first page once', function (array $old) {
+    ($this->export)();
+    ($this->old)();
+    $scope = new CheckpointScope('adolibarr.reconciliation', 'import', $this->stack->scope->connectionId, '', $this->stack->scope->environment);
+    $this->app->make(CheckpointRepository::class)->locked($scope, static fn () => $old);
+    $this->list->listed = false;
+
+    ($this->poll)();
+
+    expect(adolibarrRecord()?->local->entityId)->toBe('1001')
+        ->and($this->app->make(CheckpointRepository::class)->get($scope)->cursor)->toHaveKey('after')
+        ->and($this->list->highest)->toBe(0);
+})->with([
+    'reading the deliveries' => [['offset' => 500, 'top' => 3]],
+    'scanning ids' => [['id' => 500, 'to' => 1000, 'done' => false]],
+]);
+
+it('walks the references once after a finished id scan, which may have missed exports, and an older aFina keeps it finished', function (bool $paged) {
+    ($this->export)();
+    ($this->old)();
+    $scope = new CheckpointScope('adolibarr.reconciliation', 'import', $this->stack->scope->connectionId, '', $this->stack->scope->environment);
+    $finished = ['id' => 1000, 'to' => 1000, 'done' => true];
+    $this->app->make(CheckpointRepository::class)->locked($scope, static fn () => $finished);
+    $this->list->listed = false;
+    $paged || adolibarrScanOnly($this->stack->orders);
+
+    ($this->poll)();
+    $cursor = $this->app->make(CheckpointRepository::class)->get($scope)->cursor;
+
+    if ($paged) {
+        expect(adolibarrRecord()?->local->entityId)->toBe('1001')
+            ->and($cursor['done'])->toBeTrue()
+            ->and($cursor)->toHaveKey('after');
+    } else {
+        expect(adolibarrRecord())->toBeNull()->and($cursor)->toBe($finished);
+    }
+})->with(['paged' => [true], 'id scan' => [false]]);
 
 it('compares an export that kept only a hash, and a person can close its review', function () {
     ($this->export)();
@@ -687,3 +791,9 @@ it('makes each completed export known to the invoice trace, and an older export 
 
     expect(DB::table(Elcreator\aDolibarr\Invoices\InvoiceStore::TRACES)->pluck('dolibarr_order_id', 'order_id')->all())->toBe(['1001' => '2']);
 });
+
+/** Makes the reconciliation scan ids in Dolibarr as on an aFina without page(). */
+function adolibarrScanOnly(object $orders): void
+{
+    (new ReflectionProperty($orders, 'pages'))->setValue($orders, false);
+}
