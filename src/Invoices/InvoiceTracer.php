@@ -230,8 +230,8 @@ final class InvoiceTracer
 
                 // Every unlinked row, not only those marked now: one an older aFina only marked is detached too. Idempotent.
                 foreach ($this->store->links($connection, $environment, $orderId) as $row) {
-                    if ($row->link === 'unlinked') {
-                        $this->detach($this->binding($orderId, (string) $row->invoice_id));
+                    if ($row->link === 'unlinked' && !in_array((string) $row->invoice_id, $linked, true)) {
+                        $this->references->detach($this->binding($orderId, (string) $row->invoice_id), self::DETACH_REASON);
                     }
                 }
             });
@@ -320,15 +320,6 @@ final class InvoiceTracer
     public function binding(string $orderId, string $invoiceId): ReferenceQuery
     {
         return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
-    }
-
-    private function detach(ReferenceQuery $binding): void
-    {
-        try {
-            $this->references->detach($binding, self::DETACH_REASON);
-        } catch (ReferenceException) {
-            // Nothing to end, such as for an erased subject.
-        }
     }
 
     private function invalidate(ReferenceQuery $binding): void

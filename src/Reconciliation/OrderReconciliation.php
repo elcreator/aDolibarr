@@ -271,7 +271,7 @@ final class OrderReconciliation
     /**
      * Takes in the exports from before aFina kept a pair, once per connection and a part in each run: the references of
      * the connection page by page, with the last id read as the checkpoint. A checkpoint of the id scan an older aFina
-     * needed is replaced by the first page; the scan stays for that aFina.
+     * needed, finished or not, is replaced by the first page; the scan stays for that aFina.
      *
      * @param (\Closure(): bool)|null $goOn
      */
@@ -281,12 +281,15 @@ final class OrderReconciliation
         $checkpoint = new CheckpointScope('adolibarr.reconciliation', 'import', $scope->connectionId, '', $scope->environment);
         $cursor = $this->checkpoints->get($checkpoint)->cursor ?? [];
 
-        if (($cursor['done'] ?? false) === true || ($goOn !== null && !$goOn())) {
+        // A finished id scan may have missed exports whose delivery was pruned: the paging walks once all the same.
+        $paged = $this->pages && array_key_exists('after', $cursor);
+
+        if ((($cursor['done'] ?? false) === true && ($paged || !$this->pages)) || ($goOn !== null && !$goOn())) {
             return;
         }
 
         if ($this->pages) {
-            $this->importPages(array_key_exists('after', $cursor) ? (string) $cursor['after'] : '', $checkpoint, $goOn);
+            $this->importPages($paged ? (string) $cursor['after'] : '', $checkpoint, $goOn);
 
             return;
         }

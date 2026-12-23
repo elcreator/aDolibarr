@@ -431,17 +431,26 @@ it('replaces a checkpoint of the old id scan by the first page once', function (
     'scanning ids' => [['id' => 500, 'to' => 1000, 'done' => false]],
 ]);
 
-it('keeps a finished id scan finished', function () {
+it('walks the references once after a finished id scan, which may have missed exports, and an older aFina keeps it finished', function (bool $paged) {
     ($this->export)();
     ($this->old)();
     $scope = new CheckpointScope('adolibarr.reconciliation', 'import', $this->stack->scope->connectionId, '', $this->stack->scope->environment);
-    $this->app->make(CheckpointRepository::class)->locked($scope, static fn () => ['id' => 1000, 'to' => 1000, 'done' => true]);
+    $finished = ['id' => 1000, 'to' => 1000, 'done' => true];
+    $this->app->make(CheckpointRepository::class)->locked($scope, static fn () => $finished);
     $this->list->listed = false;
+    $paged || adolibarrScanOnly($this->stack->orders);
 
     ($this->poll)();
+    $cursor = $this->app->make(CheckpointRepository::class)->get($scope)->cursor;
 
-    expect($this->app->make(CheckpointRepository::class)->get($scope)->cursor)->toBe(['id' => 1000, 'to' => 1000, 'done' => true]);
-});
+    if ($paged) {
+        expect(adolibarrRecord()?->local->entityId)->toBe('1001')
+            ->and($cursor['done'])->toBeTrue()
+            ->and($cursor)->toHaveKey('after');
+    } else {
+        expect(adolibarrRecord())->toBeNull()->and($cursor)->toBe($finished);
+    }
+})->with(['paged' => [true], 'id scan' => [false]]);
 
 it('compares an export that kept only a hash, and a person can close its review', function () {
     ($this->export)();

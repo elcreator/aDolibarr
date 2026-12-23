@@ -772,7 +772,7 @@ it('lets a payment on an invoice unlinked from the second order bind only the fi
     expect($observe('pay-3'))->toBe(['1001', '1002']);
 });
 
-it('never binds an erased subject again, and detaching its binding is no error', function () {
+it('never binds an erased subject again, and detaching its binding is no error', function (bool $removed) {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10']);
     $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
@@ -782,20 +782,24 @@ it('never binds an erased subject again, and detaching its binding is no error',
 
     try {
         (new Erasures())->remember('erasure-1', ['1001']);
+        // The erasure itself deletes the subject's references; a binding written meanwhile may still be live.
+        $removed && DB::table('afina_external_refs')->where('entity_type', InvoiceTracer::ENTITY)->where('local_id', '1001')->delete();
+        $references = new ExternalReferenceRepository();
         $this->dolibarr->order('2', []);
         $tracer->trace('1001');
-        $references = new ExternalReferenceRepository();
 
-        expect($references->find($tracer->binding('1001', '10')))->toBeNull();
+        expect($references->find($tracer->binding('1001', '10')))->toBeNull()
+            ->and($references->history($tracer->binding('1001', '10')))->toHaveCount($removed ? 0 : 1);
 
         $this->dolibarr->order('2', ['10']);
         $tracer->trace('1001');
 
-        expect($references->find($tracer->binding('1001', '10')))->toBeNull();
+        expect($references->find($tracer->binding('1001', '10')))->toBeNull()
+            ->and($references->history($tracer->binding('1001', '10')))->toHaveCount($removed ? 0 : 1);
     } finally {
         putenv(ErasurePepper::ENV);
     }
-});
+})->with(['removed by the erasure' => [true], 'still live' => [false]]);
 
 it('makes the credit of an invoice unknown when a credit note has no status or one it does not know', function (array $status) {
     adolibarrInvoiceExport('1001', '2');

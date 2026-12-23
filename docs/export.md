@@ -249,7 +249,7 @@ when their export was verified, and then read them. An order that was changed si
 aDolibarr up to 0.1.10 kept only a hash of their lines: the review then says that the lines differ, not which
 ones, and a VAT code is compared only with Dolibarr's earlier answers. From aFina 0.1.84 on, the exports are read
 from aFina's references of the connection page by page, so an order deleted in Dolibarr is found as well; the last
-reference read is the checkpoint, and an unfinished checkpoint of the older id scan is replaced by the first page. On an
+reference read is the checkpoint, and a checkpoint of the older id scan, finished or not, is replaced by one walk. On an
 older aFina the range of Dolibarr ids is taken from the receipts of the exports' deliveries and from the highest order
 Dolibarr lists; an export whose delivery aFina has already pruned is found there only up to 500 ids above the highest
 order left.
