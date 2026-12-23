@@ -25,6 +25,13 @@ final readonly class OrderPayments
         return array_sum(array_map(static fn (VoucherUse $use) => $use->treatment === $treatment ? $use->amount->amount_minor : 0, $this->uses));
     }
 
+    /** @return list<string> the `voucher_treatment` mapping keys of the payments made with cards of these treatments */
+    public function decisionKeys(string ...$treatments): array
+    {
+        return array_values(array_map(static fn (VoucherUse $use) => OrderPaymentsReader::VOUCHER_TREATMENT . ':' . $use->paymentId,
+            array_filter($this->uses, static fn (VoucherUse $use) => in_array($use->treatment, $treatments, true))));
+    }
+
     /** The first use that changes the lines and that no person decided about. */
     public function undecided(): ?VoucherUse
     {

@@ -2565,6 +2565,42 @@ it('splits a promotional card by the gross at each rate and never discounts a gi
         ->and(adolibarrSums($stack->sent['lines'])['total'])->toBe(46.6);
 })->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
 
+it('names the card payment when it paid more than the lines it can pay, so a decision about it redelivers', function (string $treatment) {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $stack->shop->orders['1001'] = adolibarrOrder([], [...adolibarrOrder()->lines, adolibarrGiftLine()], '68.20');
+    // 50.00 of the 68.20, but only 43.20 is not a gift card sold here.
+    $payment = adolibarrPayWithCard($stack, '50.00', $treatment, 1820);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("[voucher_treatment:{$payment}]")
+        ->and($stack->dolibarr->creates)->toBe(0);
+
+    $stack->mappings->put(new MappingChange('voucher_treatment', $payment, 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([]);
+})->with(['promotional', 'single_purpose'])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('also names the discount that leaves a single-purpose card too little to pay', function () {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $order = adolibarrOrder([], [...adolibarrOrder()->lines, adolibarrGiftLine()], '68.20');
+    $stack->shop->orders['1001'] = adolibarrOrder([], $order->lines, '68.20', 1, 2);
+    $discount = ($stack->card)('13.20', 'promotional');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    $payment = adolibarrPayWithCard($stack, '36.00', 'single_purpose', 1900);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain("[voucher_treatment:{$discount}]")->toContain("[voucher_treatment:{$payment}]");
+
+    $stack->mappings->put(new MappingChange('voucher_treatment', $discount, 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[31, -30.0, 20.0, ''], [31, 36.0, 0.0, 'SPV']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
 it('takes a discount off before a single-purpose card pays, and refuses cards that paid more than their lines', function (string $single, ?array $added) {
     $stack = adolibarrVoucherStack();
     $order = $stack->shop->orders['1001'];

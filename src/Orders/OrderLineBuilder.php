@@ -338,7 +338,7 @@ final class OrderLineBuilder
 
         if ($promotional > 0) {
             $total = array_sum(array_column($groups, 'gross'));
-            $this->fits($order, $promotional, $total, $allowed);
+            $this->fits($order, $promotional, $total, $allowed, $payments->decisionKeys(VoucherUse::PROMOTIONAL));
             $product = $this->voucherUse(VoucherUse::PROMOTIONAL)['id'];
 
             foreach ($groups === [] ? [] : self::shares(min($promotional, $total), $groups) as $i => $share) {
@@ -361,11 +361,13 @@ final class OrderLineBuilder
         if (count($at) !== 1) {
             $rates = implode(', ', array_map(static fn (array $g) => rtrim($g['rate'] . ' ' . $g['code']), $groups));
 
-            throw new SyncFailure('VOUCHER_USE_UNPLACED', "Order {$order->localId} has lines at {$rates} %; which of them the single-purpose gift card paid is not known.",
-                true, self::VOUCHER_USE . ':' . VoucherUse::SINGLE_PURPOSE);
+            throw self::unplaced("Order {$order->localId} has lines at {$rates} %; which of them the single-purpose gift card paid is not known.",
+                [...$payments->decisionKeys(VoucherUse::SINGLE_PURPOSE), self::VOUCHER_USE . ':' . VoucherUse::SINGLE_PURPOSE]);
         }
 
-        $this->fits($order, $single, $at[0]['gross'], $allowed);
+        // A discount takes room from the card too, and another rate in the mapping may have more of it.
+        $this->fits($order, $single, $at[0]['gross'], $allowed,
+            [...$payments->decisionKeys(VoucherUse::SINGLE_PURPOSE, VoucherUse::PROMOTIONAL), self::VOUCHER_USE . ':' . VoucherUse::SINGLE_PURPOSE]);
         $amount = min($single, $at[0]['gross']);
 
         return $at[0]['rate'] > 0 && $amount > 0 ? [
@@ -375,13 +377,33 @@ final class OrderLineBuilder
         ] : $out;
     }
 
-    /** @throws SyncFailure when the cards paid more than the lines they can pay */
-    private function fits(OrderSnapshot $order, int $amount, int $lines, int $allowed): void
+    /**
+     * @param non-empty-list<string> $keys see unplaced()
+     * @throws SyncFailure when the cards paid more than the lines they can pay
+     */
+    private function fits(OrderSnapshot $order, int $amount, int $lines, int $allowed, array $keys): void
     {
         if ($amount > $lines + $allowed) {
-            throw new SyncFailure('VOUCHER_USE_UNPLACED', sprintf('The gift cards paid %s of order %s, more than the lines they can pay (%s).',
-                $this->decimal($amount, $order->currency), $order->localId, $this->decimal($lines, $order->currency)));
+            throw self::unplaced(sprintf('The gift cards paid %s of order %s, more than the lines they can pay (%s).',
+                $this->decimal($amount, $order->currency), $order->localId, $this->decimal($lines, $order->currency)), $keys);
         }
+    }
+
+    /**
+     * A card use that does not fit the lines. The error names every mapping that may end it, as saving a mapping only
+     * redelivers what names its key.
+     *
+     * @param non-empty-list<string> $keys "domain:source_key"
+     */
+    private static function unplaced(string $message, array $keys): SyncFailure
+    {
+        $last = array_pop($keys);
+
+        foreach ($keys as $key) {
+            $message .= " [{$key}]";
+        }
+
+        return new SyncFailure('VOUCHER_USE_UNPLACED', $message, true, $last);
     }
 
     /**
