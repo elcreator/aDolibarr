@@ -97,7 +97,9 @@ final class InvoiceReader
     /**
      * Lists by 50 after the last id read; `$progress` holds `after` and the `notes` so far, only the fields InvoiceFacts reads.
      * When Dolibarr refuses `t.rowid` in sqlfilters or the sort, it lists by page number instead (`mode` page, `page`
-     * the next one, `page_first` the first id of the last page) and skips the credit notes it already has.
+     * the next one, `page_first` and `page_last` the first and last id of the last page) and skips the credit notes it already has.
+     * A run that goes on at a saved page first asks the page before it: when its last id moved, notes were deleted or added
+     * before the saved page, so the scan starts again from page 0 with no notes kept.
      *
      * @param array<string, mixed> $progress
      * @return list<mixed>
@@ -108,8 +110,18 @@ final class InvoiceReader
         $progress['notes'] ??= [];
         $known = array_flip(array_map(static fn ($note) => (string) $note['id'], $progress['notes']));
 
+        // Only a run that goes on at a saved page checks the boundary: a scan begun in this run has no earlier run to differ from.
+        if (($progress['mode'] ?? '') === 'page' && (int) ($progress['page'] ?? 0) > 0
+            && !$this->pageBoundaryHolds($filter, (int) $progress['page'] - 1, $progress['page_last'] ?? null)) {
+            $progress['notes'] = [];
+            $progress['page'] = 0;
+            $progress['page_first'] = $progress['page_last'] = null;
+            $known = [];
+        }
+
         while (true) {
             $paged = ($progress['mode'] ?? '') === 'page';
+
             $after = $paged ? '' : (string) ($progress['after'] ?? '');
             $page = $paged ? (int) ($progress['page'] ?? 0) : 0;
 
@@ -149,8 +161,16 @@ final class InvoiceReader
                 $after = $last;
             }
 
+            // A Dolibarr that ignores the page number answers with the same page again: what lies beyond it is unknown, so is the list.
+            // The page stays at the failed one, so a later run does not resume past it.
+            if ($paged && count($rows) >= 50 && (string) $rows[0]['id'] === ($progress['page_first'] ?? null)) {
+                throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr answered a later page of credit notes with the one before.');
+            }
+
             if ($paged) {
                 $progress['page'] = $page + 1;
+                $progress['page_first'] = $rows === [] ? null : (string) $rows[0]['id'];
+                $progress['page_last'] = $rows === [] ? null : (string) $last;
             } else {
                 $progress['after'] = $after;
             }
@@ -158,18 +178,27 @@ final class InvoiceReader
             if (count($rows) < 50) {
                 break;
             }
-
-            // A Dolibarr that ignores the page number answers with the same page again: what lies beyond it is unknown, so is the list.
-            if ($paged) {
-                if ((string) $rows[0]['id'] === ($progress['page_first'] ?? null)) {
-                    throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr answered a later page of credit notes with the one before.');
-                }
-
-                $progress['page_first'] = (string) $rows[0]['id'];
-            }
         }
 
         return $progress['notes'];
+    }
+
+    /** Whether the last credit note of the page before the saved one is still the one seen there. */
+    private function pageBoundaryHolds(string $filter, int $page, ?string $lastSeen): bool
+    {
+        try {
+            $rows = array_values($this->get('invoices', ['sqlfilters' => $filter, 'limit' => 50, 'page' => $page]));
+        } catch (DolibarrException $e) {
+            if ($e->errorCode === 'NOT_FOUND') {
+                return false;
+            }
+
+            throw $e;
+        }
+
+        $end = $rows === [] || !is_array($rows[count($rows) - 1]) ? null : (string) ($rows[count($rows) - 1]['id'] ?? '');
+
+        return $lastSeen !== null && $end === $lastSeen;
     }
 
     /** @return list<array<string, mixed>>|null null when it could not be read or is no list */
