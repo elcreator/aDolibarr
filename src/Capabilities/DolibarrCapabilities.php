@@ -42,7 +42,7 @@ final class DolibarrCapabilities
             'What Dolibarr does not say stays unknown, never zero.',
         ];
 
-        return new CapabilityDeclaration(provider: DolibarrConnector::ID, package: 'elcreator/adolibarr', revision: 1, capabilities: [
+        return new CapabilityDeclaration(provider: DolibarrConnector::ID, package: 'elcreator/adolibarr', revision: 2, capabilities: [
             new Capability(
                 area: CapabilityArea::INVOICE,
                 transaction: TransactionType::SALE,

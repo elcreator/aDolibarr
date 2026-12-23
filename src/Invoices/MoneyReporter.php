@@ -178,7 +178,7 @@ final class MoneyReporter
      * Whether the row is no payment but a discount the invoice absorbed: a credit note, a deposit or an excess received.
      * Dolibarr lists it among the payments with the ref of the invoice it comes from and its description as the type,
      * `(CREDIT_NOTE)`, `(DEPOSIT)` or `(EXCESS RECEIVED)`, ` (1)` or ` (2)` after it when it was split (20.0.4 source,
-     * CommonInvoice::getListOfPayments()). Its money counts where it came from: the credit note, or that other invoice's payment.
+     * CommonInvoice::getListOfPayments(); a discount with a text of its own has no source invoice and is not listed). Its money counts where it came from: the credit note, or that other invoice's payment.
      *
      * @param array{type: ?string, ...} $payment
      */

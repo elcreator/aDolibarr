@@ -169,7 +169,7 @@ it('reports an invoice a manager linked, which lists no order', function () {
     expect(array_column(($this->movements)(), 'state'))->toBe(['adopted']);
 });
 
-it('leaves out an order Dolibarr unlinked from the invoice', function (bool $detaches) {
+it('leaves out an order Dolibarr unlinked from the invoice', function (?bool $detaches) {
     adolibarrInvoiceExport('1002', '3');
     $this->dolibarr->order('3', ['10']);
     $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '150.00000000');
@@ -184,7 +184,7 @@ it('leaves out an order Dolibarr unlinked from the invoice', function (bool $det
 
     expect(DB::table(ExternalMoneyLedger::TABLE)->value('order_local_id'))->toBe('1001')
         ->and(($this->movements)()[0]['state'])->toBe('adopted');
-})->with(['detached' => [true], 'only marked, on an aFina before 0.1.84' => [false]]);
+})->with(['as this aFina does it' => [null], 'only marked, on an aFina before 0.1.84' => [false]]);
 
 it('withdraws nothing when the invoice was deleted', function () {
     $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
@@ -238,6 +238,18 @@ it('finishes the reading when the ledger refuses a report, and reports again onc
 
     $this->app->make(ProviderRegistry::class)->registerInternalSource(MoneyReporter::SOURCE);
     $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['adopted']);
+});
+
+it('reports nothing the ledger could keep without a note of it, and goes on once the table is there', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY2612-0002')];
+    DB::statement('ALTER TABLE ' . MoneyReporter::TABLE . ' RENAME TO away');
+
+    expect(($this->tracer)()->trace('1001')->state)->toBe(InvoiceTracer::LINKED)->and(($this->movements)())->toBe([]);
+
+    DB::statement('ALTER TABLE away RENAME TO ' . MoneyReporter::TABLE);
+    ($this->tracer)()->trace('1001');
 
     expect(array_column(($this->movements)(), 'state'))->toBe(['adopted']);
 });
