@@ -76,11 +76,8 @@ final class MoneyReporter
 
     private function withdraw(SyncScope $scope, InvoiceFacts $facts): void
     {
-        // A payment listed without its ref may be any of those reported before.
-        $payments = array_filter($facts->payments, static fn (array $p) => !self::absorbed($p));
         $shown = [
-            ExternalMovement::PAYMENT => $facts->paymentStatus === InvoiceFacts::UNKNOWN || in_array(null, array_column($payments, 'ref'), true) ? null
-                : array_column($payments, 'ref'),
+            ExternalMovement::PAYMENT => $facts->paymentStatus === InvoiceFacts::UNKNOWN ? null : self::refs($facts),
             ExternalMovement::CREDIT => $facts->creditStatus === InvoiceFacts::UNKNOWN ? null : array_column($facts->credits, 'id'),
         ];
 
@@ -161,15 +158,15 @@ final class MoneyReporter
     /** @return list<array{string, string, int, ?string, string}> one per payment ref: the ref is its identity in the ledger */
     private static function payments(InvoiceFacts $facts): array
     {
-        // A row whose amount could not be read is not listed, and it may be a part of any payment that is.
-        if ($facts->paidMinor === null) {
+        // A row whose amount could not be read is not listed. It, or a row without a ref, may be a part of any payment that is listed.
+        if ($facts->paidMinor === null || self::refs($facts) === null) {
             return [];
         }
 
         $rows = [];
 
         foreach ($facts->payments as $payment) {
-            if ($payment['ref'] === null || self::absorbed($payment)) {
+            if (self::absorbed($payment)) {
                 continue;
             }
 
@@ -178,6 +175,14 @@ final class MoneyReporter
         }
 
         return array_values(array_filter($rows, static fn (array $row) => $row[2] > 0));
+    }
+
+    /** @return list<string>|null the ref of every payment row; null when a row has none, as it may belong to any payment */
+    private static function refs(InvoiceFacts $facts): ?array
+    {
+        $refs = array_column(array_filter($facts->payments, static fn (array $payment) => !self::absorbed($payment)), 'ref');
+
+        return in_array(null, $refs, true) ? null : $refs;
     }
 
     /** @return list<array{string, string, int, ?string, string}> */

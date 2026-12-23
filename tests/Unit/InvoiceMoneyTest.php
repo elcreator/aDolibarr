@@ -63,7 +63,7 @@ function adolibarrPay(string $amount, ?string $ref, ?string $type = 'VIR', mixed
 
 it('reports a partial payment and a credit note once, and withdraws what a complete list no longer shows', function () {
     $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
-    $this->dolibarr->payments['10'] = [adolibarrPay('40.00000000', 'PAY2612-0001'), adolibarrPay('1.00000000', null, 'LIQ')];
+    $this->dolibarr->payments['10'] = [adolibarrPay('40.00000000', 'PAY2612-0001')];
     $tracer = ($this->tracer)();
     $tracer->trace('1001');
     $first = ($this->movements)();
@@ -252,6 +252,39 @@ it('does not lower a payment already counted when one of its rows cannot be read
 
     expect($before[0])->toMatchArray(['amount_minor' => 10000, 'state' => 'adopted'])
         ->and(($this->movements)())->toBe($before)->and(($this->events)())->toBe($events);
+});
+
+it('reports no payment while any row has no ref, but still a credit note', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('40.00000000', null)];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    expect(array_column(($this->movements)(), 'kind'))->toBe(['credit']);
+
+    // The next reading names it: the payment is reported whole.
+    $this->dolibarr->payments['10'][1]['ref'] = 'PAY-1';
+    $tracer->trace('1001');
+    expect(array_column(($this->movements)(), 'amount_minor', 'kind'))->toBe(['credit' => 2000, 'payment' => 10000]);
+});
+
+it('does not lower a payment already counted when one of its rows lost its ref', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('40.00000000', 'PAY-1')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $before = ($this->movements)();
+    $events = ($this->events)();
+    $this->dolibarr->payments['10'][1]['ref'] = null;
+    $tracer->trace('1001');
+
+    expect($before[0])->toMatchArray(['amount_minor' => 10000, 'state' => 'adopted'])
+        ->and(($this->movements)())->toBe($before)->and(($this->events)())->toBe($events);
+});
+
+it('still reports a payment beside an absorbed discount that has no ref', function () {
+    $this->dolibarr->payments['10'] = [adolibarrPay('40.00000000', 'PAY-1'), adolibarrPay('20.00000000', null, '(DEPOSIT)')];
+    ($this->tracer)()->trace('1001');
+
+    expect(array_column(($this->movements)(), 'amount_minor', 'remote_id'))->toBe(['PAY-1' => 4000]);
 });
 
 it('tries a withdrawal the ledger could not take again at the next reading', function () {
