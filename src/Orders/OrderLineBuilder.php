@@ -359,8 +359,14 @@ final class OrderLineBuilder
             }
         }
 
-        // Nothing taxed: there is no tax to leave out.
-        if ($single === 0 || array_filter($groups, static fn (array $g) => $g['rate'] > 0) === []) {
+        if ($single === 0) {
+            return $out;
+        }
+
+        // Nothing taxed: there is no tax to leave out, so the rate does not matter, but the goods must still cover the card.
+        if (array_filter($groups, static fn (array $g) => $g['rate'] > 0) === []) {
+            $this->fits($order, $single, array_sum(array_column($groups, 'gross')), $allowed, $payments->decisionKeys(VoucherUse::SINGLE_PURPOSE, VoucherUse::PROMOTIONAL));
+
             return $out;
         }
 

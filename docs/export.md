@@ -165,7 +165,7 @@ aFina, shown like an unmapped product, and saving the named mapping redelivers i
 - `VOUCHER_USE_UNPLACED`: the order has several VAT rates and the mapping has no `rate` or one that fits none of them; the
   cards paid more than the lines they can pay (gift cards sold in the same order never count); or the payments exceed the
   order. The error names the mappings whose saving redelivers it: `voucher_treatment` of the card payments concerned and,
-  for a single-purpose card, `voucher_use`. aVoucher does not tell aFina about money that went back onto a card, so a card
+  for a single-purpose card in an order with VAT, `voucher_use`. aVoucher does not tell aFina about money that went back onto a card, so a card
   in such an order may no longer count: decide it with `voucher_treatment`, for example `returned`.
 
 **Not booked.** aDolibarr books nothing when a card expires or is voided: the liability of an expired card

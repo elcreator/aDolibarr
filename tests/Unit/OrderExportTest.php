@@ -2714,3 +2714,34 @@ it('leaves an order without VAT as it is when a single-purpose card paid it', fu
     expect(($stack->run)()->succeeded)->toBe(1)
         ->and(adolibarrUseLines($stack->sent['lines']))->toBe([]);
 })->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('checks that a single-purpose card fits the goods of an order without VAT, not the gift cards sold in it', function (string $amount, int $rest, bool $fits) {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $goods = new OrderLine('501:0', 501, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '1', adolibarrMoney('10.00'), adolibarrMoney('10.00'), true, true);
+    $order = adolibarrOrder(['cost' => '0'], [$goods, adolibarrGiftLine('GIFT-100', '100.00')], '110.00');
+    $stack->details->details = new OrderDetails(lineTaxes: [0 => new LineTax(rate: 0.0)]);
+    $stack->shop->orders['1001'] = adolibarrOrder(['cost' => '0'], [$goods, adolibarrGiftLine('GIFT-100', '100.00')], '110.00', 1, 2);
+    $payment = ($stack->card)($amount, 'single_purpose');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)($rest);
+    $result = ($stack->run)();
+
+    if (!$fits) {
+        expect($result->dead)->toBe(1)
+            ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("paid {$amount} of order 1001, more than the lines they can pay (10.00)")
+            ->toContain("[voucher_treatment:{$payment}]")
+            ->and($stack->dolibarr->creates)->toBe(0);
+
+        $stack->mappings->put(new MappingChange('voucher_treatment', $payment, 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+        $result = ($stack->run)();
+    }
+
+    expect($result->succeeded)->toBe(1)
+        ->and($stack->dolibarr->creates)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([]);
+})->with([
+    'all of the goods' => ['10.00', 10000, true],
+    'more than the goods' => ['50.00', 6000, false],
+])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
