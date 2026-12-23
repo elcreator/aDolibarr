@@ -19,6 +19,8 @@ final class InvoiceReviews implements ResolvesWithActionInputs
     public const KEY = 'adolibarr_invoices';
     public const RECHECK = 'recheck';
     public const LINK = 'link';
+    /** A person checked in aFina the money of an unlinked invoice: the money review closes. */
+    public const MONEY_CHECKED = 'money_checked';
 
     /** @param \Closure(string $connectionId): InvoiceTracer $tracer */
     public function __construct(private InvoiceStore $store, private \Closure $tracer, private ?Translator $translator = null)
@@ -86,9 +88,25 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             throw new ReviewException("The Dolibarr connection of the review now works in another environment than {$trace->environment}; the review stays open.");
         }
 
+        $money = $trace->review_code === InvoiceTracer::REVIEW_UNLINKED_MONEY;
+
+        if ($action === self::MONEY_CHECKED && $money) {
+            $this->store->saveTrace((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, ['review_code' => null,
+                'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null, 'decided_by' => $actor, 'decided_action' => self::MONEY_CHECKED,
+                'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]);
+
+            try {
+                // What Dolibarr says now may open another review; this one is closed either way.
+                $tracer->trace((string) $trace->order_id);
+            } catch (\Throwable) {
+            }
+
+            return;
+        }
+
         if ($action === self::LINK && $trace->review_code === InvoiceTracer::REVIEW_MISSING) {
             $after = $tracer->link((string) $trace->order_id, trim((string) ($inputs['invoice_id'] ?? '')), $actor, $reason);
-        } elseif ($action === self::RECHECK) {
+        } elseif ($action === self::RECHECK && !$money) {
             $this->store->saveTrace((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, ['decided_by' => $actor,
                 'decided_action' => self::RECHECK, 'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]);
 
@@ -102,9 +120,11 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         }
 
         if ($after?->review_code !== null) {
-            throw new ReviewException($after->review_code === InvoiceTracer::REVIEW_MISSING
-                ? 'Dolibarr still links no invoice to the order; the review stays open.'
-                : 'Dolibarr still has an invoice of an order another service issues for; the review stays open.');
+            throw new ReviewException(match ($after->review_code) {
+                InvoiceTracer::REVIEW_MISSING => 'Dolibarr still links no invoice to the order; the review stays open.',
+                InvoiceTracer::REVIEW_UNLINKED_MONEY => 'The money of an invoice Dolibarr unlinked from the order waits for a person; the review stays open.',
+                default => 'Dolibarr still has an invoice of an order another service issues for; the review stays open.',
+            });
         }
     }
 
@@ -123,7 +143,18 @@ final class InvoiceReviews implements ResolvesWithActionInputs
     private function item(object $trace): ReviewItem
     {
         $missing = $trace->review_code === InvoiceTracer::REVIEW_MISSING;
-        $actions = [new ReviewAction(self::RECHECK, 'aDolibarr::global.invoice_review_recheck')];
+        $money = $trace->review_code === InvoiceTracer::REVIEW_UNLINKED_MONEY;
+        $actions = [$money ? new ReviewAction(self::MONEY_CHECKED, 'aDolibarr::global.invoice_review_money_checked', needsConfirm: true)
+            : new ReviewAction(self::RECHECK, 'aDolibarr::global.invoice_review_recheck')];
+        $text = match (true) {
+            $missing => 'invoice_review_missing',
+            $money => 'invoice_review_unlinked_money',
+            default => 'invoice_review_other_issuer',
+        };
+        // The unlinked invoices that may carry money: the ones the person checks in aFina's external money reviews.
+        $unlinked = !$money ? [] : array_values(array_map(static fn (object $row) => (string) $row->invoice_id, array_filter(
+            $this->store->links((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id),
+            static fn (object $row) => $row->link === 'unlinked' && InvoiceTracer::mayHoldMoney($row))));
 
         if ($missing) {
             $actions[] = new ReviewAction(self::LINK, 'aDolibarr::global.invoice_review_link', inputs: [
@@ -136,10 +167,10 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             code: (string) $trace->review_code,
             subject: 'order:' . $trace->order_id,
             createdAt: Carbon::parse($trace->review_opened_at ?? $trace->created_at),
-            title: $this->text($missing ? 'invoice_review_missing' : 'invoice_review_other_issuer', ['order' => (string) $trace->order_id]),
-            remedy: $this->text($missing ? 'invoice_review_missing_remedy' : 'invoice_review_other_issuer_remedy'),
+            title: $this->text($text, ['order' => (string) $trace->order_id]),
+            remedy: $this->text($text . '_remedy'),
             details: ['order_id' => (string) $trace->order_id, 'dolibarr_order_id' => (string) $trace->dolibarr_order_id, 'environment' => (string) $trace->environment,
-                'checked_at' => $trace->checked_at === null ? null : (string) $trace->checked_at],
+                'checked_at' => $trace->checked_at === null ? null : (string) $trace->checked_at] + ($money ? ['invoice_ids' => $unlinked] : []),
             actions: $actions,
             closableBy: ReviewItem::CLOSABLE_ACTIONS_ONLY,
         );

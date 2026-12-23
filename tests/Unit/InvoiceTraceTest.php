@@ -772,6 +772,87 @@ it('lets a payment on an invoice unlinked from the second order bind only the fi
     expect($observe('pay-3'))->toBe(['1001', '1002']);
 });
 
+it('opens a review when it detaches an invoice whose money the ledger may count for the order already, until a person checked it', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '150.00000000', ['2'], '0.00000000', 2);
+    $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
+    $this->dolibarr->payments['10'] = [['amount' => '150.00000000', 'ref' => 'PAY-1', 'type' => 'VIR', 'date' => 1796601600]];
+    $this->dolibarr->payments['11'] = [];
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    $this->app->instance('app', $this->app);
+    $this->app->singleton(SubscriptionRegistry::class);
+    $this->app->singleton(EventPublisher::class, fn ($app) => new OutboxPublisher($app->make(SubscriptionRegistry::class), 'local'));
+    $this->app->singleton(ProviderRegistry::class);
+    $ledger = $this->app->make(ExternalMoneyLedger::class);
+    $order = new OrderIdentity('live', 'scommerce', '1001');
+    $credit = new ExternalMovement('dolibarr', ADOLIBARR_INV_CONN, 'live', 'org-1', ExternalMovement::CREDIT, 'cn-1', new Money(15000, 'EUR'),
+        [new AdoptionTarget($order, 'org-1', 'EUR', 15000, new ExternalIdentity('dolibarr', 'invoice', '10', ADOLIBARR_INV_CONN, 'live'), 'FA2612-0010')]);
+
+    expect($ledger->observe($credit)->status)->toBe('adopted');
+
+    $this->dolibarr->order('2', []);
+    $after = $tracer->trace('1001');
+    $reviews = new InvoiceReviews(new InvoiceStore(), fn () => $tracer);
+
+    // The kernel keeps the adopted money as it is, also when it is reported again: only a person can take it off the order.
+    expect($ledger->observe($credit)->status)->toBe('unchanged')
+        ->and($ledger->position($order, 'EUR')->creditMinor)->toBe(15000)
+        ->and($after->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)
+        ->and($reviews->open(1))->toHaveCount(1)
+        ->and($reviews->open(1)[0]->details['invoice_ids'])->toBe(['10'])
+        ->and(array_map(static fn ($a) => $a->key, $reviews->open(1)[0]->actions))->toBe([InvoiceReviews::MONEY_CHECKED]);
+
+    // Read again, it stays the same review: not reopened, not closed.
+    $again = $tracer->trace('1001');
+    $id = $after->id . ':' . $after->review_revision;
+
+    expect($again->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)->and($again->review_revision)->toBe($after->review_revision)
+        ->and(fn () => $reviews->resolveWith($id, InvoiceReviews::RECHECK, 'admin', ''))->toThrow(ReviewException::class);
+
+    $reviews->resolveWith($id, InvoiceReviews::MONEY_CHECKED, 'admin', 'credit taken off in aFina');
+    $closed = (new InvoiceStore())->trace(ADOLIBARR_INV_CONN, 'live', '1001');
+
+    // Closed by the person; the reading after it shows what Dolibarr says now (no invoice linked to a billed order).
+    expect($closed->decided_by)->toBe('admin')->and($closed->decided_action)->toBe(InvoiceReviews::MONEY_CHECKED)
+        ->and($closed->review_code)->toBe(InvoiceTracer::REVIEW_MISSING);
+
+    // Never reopened by later readings of the same detach.
+    $tracer->trace('1001');
+
+    expect((new InvoiceStore())->trace(ADOLIBARR_INV_CONN, 'live', '1001')->review_code)->toBe(InvoiceTracer::REVIEW_MISSING);
+});
+
+it('opens no money review when it detaches an invoice that shows no money', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
+    $this->dolibarr->payments['10'] = [];
+    $this->dolibarr->payments['11'] = [];
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    $this->dolibarr->order('2', ['11']);
+
+    expect($tracer->trace('1001')->review_code)->toBeNull()
+        ->and((new ExternalReferenceRepository())->find($tracer->binding('1001', '10')))->toBeNull();
+});
+
+it('opens the money review on an aFina that cannot detach too, where the binding still counts the money', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '60.00000000');
+    $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
+    $this->dolibarr->payments['10'] = [['amount' => '40.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-0001']];
+    $old = new InvoiceTracer(new SyncScope(ADOLIBARR_INV_CONN, 'live'), new InvoiceReader(adolibarrClient($this->dolibarr->http())), new ExternalReferenceRepository(),
+        new InvoiceStore(), detaches: false);
+    $old->trace('1001');
+    $this->dolibarr->order('2', ['11']);
+
+    expect($old->trace('1001')->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY);
+});
+
 it('never binds an erased subject again, and detaching its binding is no error', function (bool $removed) {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10']);
