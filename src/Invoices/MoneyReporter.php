@@ -76,9 +76,10 @@ final class MoneyReporter
 
     private function withdraw(SyncScope $scope, InvoiceFacts $facts): void
     {
+        // What a complete reading would report: a row left with nothing is as gone as one that is not listed.
         $shown = [
-            ExternalMovement::PAYMENT => $facts->paymentStatus === InvoiceFacts::UNKNOWN ? null : self::refs($facts),
-            ExternalMovement::CREDIT => $facts->creditStatus === InvoiceFacts::UNKNOWN ? null : array_column($facts->credits, 'id'),
+            ExternalMovement::PAYMENT => $facts->paymentStatus === InvoiceFacts::UNKNOWN || self::refs($facts) === null ? null : array_column(self::payments($facts), 1),
+            ExternalMovement::CREDIT => $facts->creditStatus === InvoiceFacts::UNKNOWN ? null : array_column(self::credits($facts), 1),
         ];
 
         foreach (DB::table(self::TABLE)->where($this->key($scope, $facts))->orderBy('id')->get() as $row) {

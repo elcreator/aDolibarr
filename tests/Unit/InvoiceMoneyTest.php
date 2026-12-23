@@ -233,6 +233,43 @@ it('still withdraws a payment removed after a reading that could show only a par
     expect(array_column(($this->movements)(), 'state', 'remote_id'))->toBe(['PAY-1' => 'review', 'PAY-2' => 'deallocated']);
 });
 
+it('withdraws a payment the list still shows with nothing left allocated', function (array $rows) {
+    $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY-1'), adolibarrPay('5.00000000', 'PAY-2')];
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $open = fn () => $this->ledger->position(new OrderIdentity('live', 'scommerce', '1001'), 'EUR', 10000)->openMinor;
+    expect($open())->toBe(0);
+
+    // Beside a row without a ref the list is incomplete: that row may be a part of PAY-1.
+    $this->dolibarr->payments['10'] = [...$rows, adolibarrPay('5.00000000', 'PAY-2'), adolibarrPay('100.00000000', null)];
+    $tracer->trace('1001');
+    expect($open())->toBe(0);
+
+    $this->dolibarr->payments['10'] = [...$rows, adolibarrPay('5.00000000', 'PAY-2')];
+    $tracer->trace('1001');
+    $events = ($this->events)();
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state', 'remote_id'))->toBe(['PAY-1' => 'deallocated', 'PAY-2' => 'review'])
+        ->and($open())->toBe(10000)
+        ->and(($this->events)())->toBe($events)
+        ->and(DB::table(MoneyReporter::TABLE)->pluck('remote_id')->all())->toBe(['PAY-2']);
+})->with([
+    'zero' => [[adolibarrPay('0.00000000', 'PAY-1')]],
+    'negative' => [[adolibarrPay('-10.00000000', 'PAY-1')]],
+    'rows that cancel out' => [[adolibarrPay('100.00000000', 'PAY-1'), adolibarrPay('-100.00000000', 'PAY-1')]],
+]);
+
+it('withdraws a credit note the list still shows with nothing on it', function () {
+    $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
+    $tracer = ($this->tracer)();
+    $tracer->trace('1001');
+    $this->dolibarr->invoices['12']['total_ttc'] = '0.00000000';
+    $tracer->trace('1001');
+
+    expect(array_column(($this->movements)(), 'state'))->toBe(['reversed'])->and(DB::table(MoneyReporter::TABLE)->count())->toBe(0);
+});
+
 it('reports no payment while the amount of any row cannot be read, but still a credit note', function () {
     $this->dolibarr->invoice('12', '0', [], '0', 1, ['type' => '2', 'fk_facture_source' => '10', 'total_ttc' => '-20.00000000']);
     $this->dolibarr->payments['10'] = [adolibarrPay('60.00000000', 'PAY-1'), adolibarrPay('?', 'PAY-1')];
