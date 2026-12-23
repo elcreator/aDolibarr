@@ -6,14 +6,16 @@ namespace Elcreator\aDolibarr\Orders;
 final readonly class OrderPayments
 {
     /**
-     * @param string|null $method the method code of the order's Dolibarr payment type; null when nothing but promotional cards paid it
+     * @param string|null $method the method code of the order's Dolibarr payment type; null when nothing but promotional cards paid it, or see $unknownMethodPayment
      * @param list<VoucherUse> $uses gift card payments with a treatment
      * @param int $paidMinor everything captured for the order and not refunded, in minor units
+     * @param string|null $unknownMethodPayment aFina id of a real payment whose method is not known: the `payment_method` key of the order's payment type
      */
     public function __construct(
         public ?string $method,
         public array $uses = [],
         public int $paidMinor = 0,
+        public ?string $unknownMethodPayment = null,
     ) {
     }
 

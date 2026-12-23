@@ -69,7 +69,7 @@ final class OrderPaymentsReader
             }
 
             if ($use === null || $use->pays()) {
-                $paying[] = $code;
+                $paying[$payment->id] = $code;
             } else {
                 $other[] = $code;
             }
@@ -77,12 +77,16 @@ final class OrderPaymentsReader
             $paid += $use?->treatment === VoucherUse::RETURNED ? 0 : $payment->capturedMinor - $payment->refundedMinor;
         }
 
-        // A discount is no payment: the payment type is the one of the newest real payment, if any.
+        $unknown = null;
+
+        // A discount is no payment: the payment type is the one of the newest real payment with a known method, if any.
+        // aFina's payment records carry no method, so without an event of any real payment its id is what gets mapped.
         if (in_array($method, $other, true) && !in_array($method, $paying, true)) {
             $method = array_values(array_filter($paying, static fn (string $code) => $code !== ''))[0] ?? null;
+            $unknown = $method === null ? array_key_first($paying) : null;
         }
 
-        return new OrderPayments($method, $uses, $paid);
+        return new OrderPayments($method, $uses, $paid, $unknown);
     }
 
     /** @return array<string, PaymentRecord> every payment of the order by id, newest first */

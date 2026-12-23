@@ -65,6 +65,7 @@ final class OrderLineBuilder
         $details = $this->details === null ? $details : $details->overlay($this->details->read($order));
         $this->orderRate = null;
         $payments = $this->payments?->read($order, $paymentMethod) ?? new OrderPayments($paymentMethod);
+        $typeKey = $payments->method ?? $payments->unknownMethodPayment;
         $lines = [];
         $sold = [];
         $rates = [];
@@ -128,7 +129,7 @@ final class OrderLineBuilder
             'date' => Carbon::parse($order->createdAt)->getTimestamp(),
             'ref_client' => $reference,
             'ref_ext' => self::refExt($this->scope, $order->localId),
-            'mode_reglement_id' => $payments->method === null ? null : (int) $this->mapped(self::PAYMENT_METHOD, $payments->method, 'UNMAPPED_PAYMENT_METHOD'),
+            'mode_reglement_id' => $typeKey === null ? null : (int) $this->mapped(self::PAYMENT_METHOD, $typeKey, 'UNMAPPED_PAYMENT_METHOD'),
             'shipping_method_id' => $delivers ? (int) $this->mapped(self::SHIPPING_METHOD, (string) ($order->shipping['method'] ?? ''), 'UNMAPPED_SHIPPING_METHOD') : null,
             'warehouse_id' => $warehouse,
             'note_public' => $this->render($this->settings->notePublicTemplate, $order, (string) $payments->method, $reference),

@@ -2513,6 +2513,28 @@ it('never gives a promotional card as the payment type', function (bool $bankFir
     'nothing else paid' => [false, null, ['net' => 0.0, 'tax' => 0.0, 'total' => 0.0]],
 ])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
 
+it('waits when a promotional card completes an order whose real payment has no event here', function () {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->bank)(1920);
+    $payment = DB::table('afina_payments')->value('uuid');
+    DB::table('afina_deliveries')->delete();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->card)('24.00', 'promotional');
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('UNMAPPED_PAYMENT_METHOD')->toContain("[payment_method:{$payment}]")
+        ->and($stack->dolibarr->creates)->toBe(0);
+
+    $stack->mappings->put(new MappingChange('payment_method', $payment, 6, ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->sent['mode_reglement_id'])->toBe(6)
+        ->and($stack->sent['note_private'])->not->toContain($payment)->not->toContain('giftcard')
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -20.0, 20.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
 it('places a single-purpose card in an order with several VAT rates only by the rate it was sold at', function () {
     $stack = adolibarrVoucherStack();
     // 30.00 and shipping 4.80 at 20 %, 8.40 at 10 %.

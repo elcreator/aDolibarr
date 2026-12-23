@@ -137,7 +137,10 @@ An order of 43.20 with 7.20 VAT at 20 %, of which a card paid 24.00:
 
 - `payment_method` `giftcard`: a Dolibarr payment type id, for example a "Gift card" entry you add to the payment types
   dictionary. Without it the export waits with `UNMAPPED_PAYMENT_METHOD`. When a promotional card completes the
-  order, the payment type is the one of the newest real payment; an order paid by promotional cards alone gets none.
+  order, the payment type is the one of the newest real payment whose method is known; an order paid by promotional cards
+  alone gets none. If aDolibarr has no event of any real payment (for example one from before the connection), the export
+  waits with `UNMAPPED_PAYMENT_METHOD` and the aFina payment id: save a `payment_method` mapping with that id as the key. A
+  `payment_method` `*` mapping, if you have one, is used instead of waiting.
 - `voucher_use` `single_purpose`: the Dolibarr service of both lines, `31` or
   `{"id": 31, "vat_src_code": "SPV", "rate": 20}`. `vat_src_code` is the VAT code of the 0 % line. `rate` is the rate the
   card was sold at: it is needed when the order has several VAT rates or codes. Sold card, both lines and
