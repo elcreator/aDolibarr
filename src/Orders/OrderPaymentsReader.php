@@ -7,6 +7,7 @@ use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Delivery\DeliveryFilter;
 use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
 use Elcreator\aFina\Finance\Internal\CaptureTreatment;
@@ -49,7 +50,7 @@ final class OrderPaymentsReader
         }
 
         $payments = array_values(array_filter(
-            ($this->payments ??= new PaymentQueries())->forOrder($order->localId, $this->scope->environment, $order->source, null, PaymentQueries::MAX_LIMIT),
+            ($this->payments ??= new PaymentQueries())->forOrder($order->localId, $this->scope->environment, $order->source, OrderIdentity::of($order)->localType, PaymentQueries::MAX_LIMIT),
             static fn (PaymentRecord $p) => $p->capturedMinor > $p->refundedMinor,
         ));
 

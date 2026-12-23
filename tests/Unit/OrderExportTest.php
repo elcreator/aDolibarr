@@ -2362,13 +2362,13 @@ function adolibarrVoucherStack(array $config = [], ?array $policy = null): objec
 
     $stack->run = static fn () => $worker->run();
     $stack->error = static fn (): string => (string) DB::table('afina_deliveries')->where('status', DeliveryStatus::DEAD)->value('last_error');
-    $stack->card = static function (string $amount, ?string $treatment, string $kind = 'final') use ($providers, $publisher): string {
+    $stack->card = static function (string $amount, ?string $treatment, string $kind = 'final', string $orderType = 'order') use ($providers, $publisher): string {
         $role = ['promotional' => 'discount', 'unknown' => 'review'][$treatment] ?? 'payment';
         $reference = IntegrationEvent::newId();
 
         return DB::transaction(static fn () => (new InternalPayments($providers, $publisher))->capture(new InternalCapture(...[
             'source' => 'giftcard', 'reference' => $reference, 'money' => adolibarrMoney($amount), 'environment' => 'live', 'ledgerKind' => $kind,
-            'commerceSource' => 'scommerce', 'orderLocalId' => '1001', 'methodCode' => 'giftcard',
+            'commerceSource' => 'scommerce', 'orderLocalId' => '1001', 'methodCode' => 'giftcard', 'orderLocalType' => $orderType,
             ...($treatment === null ? [] : ['treatment' => new CaptureTreatment($role, $treatment, 'movement-' . $treatment)]),
         ])))->paymentId;
     };
@@ -2575,6 +2575,19 @@ it('ignores a card payment that aFina knows was refunded', function () {
     $stack = adolibarrVoucherStack();
     $payment = adolibarrPayWithCard($stack, '24.00', 'promotional', 4320);
     DB::table('afina_payments')->where('uuid', $payment)->update(['refunded_minor' => 2400]);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->sent)->toEqual(adolibarrExpectedCreate());
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('ignores a card that paid a record of another type with the same id', function () {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->card)('24.00', 'promotional', orderType: 'subscription');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)(4320);
 
     expect(($stack->run)()->succeeded)->toBe(1)
         ->and($stack->sent)->toEqual(adolibarrExpectedCreate());
