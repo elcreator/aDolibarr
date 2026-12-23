@@ -103,6 +103,8 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
 |---|---|---|
 | `product_sku` | shop SKU | Dolibarr product id (`lookup` `product`) |
 | `voucher_product` | gift card SKU or `*` | Dolibarr service id, or `{"id": 12, "vat_src_code": "MPV"}` with `json=true` |
+| `voucher_use` | `single_purpose` or `promotional` | Dolibarr service id of the lines a used card adds, or `{"id": 31, "vat_src_code": "SPV", "rate": 20}` with `json=true` |
+| `voucher_treatment` | aFina payment id from the error | `single_purpose`, `multi_purpose`, `promotional`, `customer_credit` or `returned`; only as the owner or accountant decided, never your guess |
 | `payment_method` | method code (`card`, `giftcard`, ...) | Dolibarr payment type id (`lookup` `payment_type`) |
 | `shipping_method` | shop delivery method | Dolibarr shipping method id (`lookup` `shipping_method`) |
 | `warehouse` | `default` | Dolibarr warehouse id (`lookup` `warehouse`) |

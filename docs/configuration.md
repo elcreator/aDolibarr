@@ -39,11 +39,13 @@ delivery is redelivered.
 The consumer installs its own allowlist policy for its id under
 `cms.settings.aFina.minimisation.recipients`, unless one for that id is already configured. It keeps
 only the order link of each allocation (`commerce_source`, `order_local_id`), `ledger_kind`,
-`method_code` and `environment`. Amounts, provider references and the execution context never reach
-the consumer; the order itself is read from the shop at export time.
+`method_code`, `environment` and how a gift card payment is treated (`/treatment/role`, `/treatment/voucher_treatment`,
+`/treatment/movement_ref`). Amounts, provider references and the execution context never reach
+the consumer through the event; the order is read from the shop at export time, and the amounts of its payments from aFina.
 
 To change the policy, set the same consumer id in your own config (`core/custom/config/cms/settings/aFina.php`).
-Without the order link a delivery fails with `MINIMISATION_POLICY_MISSING`.
+Without the order link a delivery fails with `MINIMISATION_POLICY_MISSING`. Without the three `/treatment/` members an
+order paid with a classified gift card waits with `VOUCHER_TREATMENT_UNKNOWN`: add them, then redeliver.
 
 ## Currency
 
@@ -59,10 +61,12 @@ return ['currency' => ['main' => 'EUR']];
 ## Mapping values
 
 The aFina manager form, `afina.mapping.save` and `adolibarr.mapping.save` all check a value with
-the same rules before saving it (aFina's `MappingValueValidator`). A product, voucher product or
+the same rules before saving it (aFina's `MappingValueValidator`). A product, voucher product (`voucher_product`, `voucher_use`) or
 warehouse needs the id of one that exists in Dolibarr, and a payment or shipping method needs an
 id from Dolibarr's dictionary. Typing a product ref, a dictionary code or a warehouse ref instead
-is refused, with the matching id as `suggested_value`. Tax values are checked for shape only. If
+is refused, with the matching id as `suggested_value`. Tax values are checked for shape only. A `voucher_treatment` is one of
+`single_purpose`, `multi_purpose`, `promotional`, `customer_credit`, `returned`
+([Gift cards used to pay](export.md#gift-cards-used-to-pay)). If
 the check fails nothing is saved: `afina.mapping_unchecked` with reason `unavailable` (Dolibarr
 down), `permission_denied` (key rejected, missing right or disabled module) or `failed`.
 
@@ -192,6 +196,8 @@ The `sales_order.*` keys can also be set per connection. What each one does is i
 | `sales_order.refunded_statuses` | list, `6` | Payment statuses that count as refunded. |
 | `sales_order.unmapped_line` | string, `fail` | `fail` blocks the export on an unlinked SKU. `free_text` makes a line without product. |
 | `sales_order.voucher_skus` | list, `[]` | SKUs of gift cards. A trailing `*` matches a prefix. |
+| `sales_order.single_purpose_label` | string, `Single-purpose gift card, taxed when sold (EVO)` | Label of the two lines a single-purpose gift card adds. |
+| `sales_order.promotional_label` | string, `Promotional gift card (EVO)` | Label of the discount line of a promotional gift card. |
 | `sales_order.shipping_product_ref` | string, `SHIPPING` | Dolibarr product ref of the shipping line. |
 | `sales_order.adjustment_product_ref` | string, `ADJUSTMENT` | Dolibarr product ref of the adjustment line. |
 | `sales_order.adjustment_label` | string, `Price adjustment (EVO)` | Label of the adjustment line. |

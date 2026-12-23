@@ -14,6 +14,7 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - The site needs its `schedule:run` cron line. The new command `adolibarr:recheck` runs every 15 minutes and reads exported orders and their invoices again (#23, #24).
 - The first runs read the orders exported earlier, a part in each run, and open a review for every order that was changed in Dolibarr. To start later, set `recheck.interval_minutes` to `0` (#23).
 - New settings under `recheck` (#23) and `invoices` (#24) work with their defaults. See [Configuration](docs/configuration.md).
+- Gift cards by treatment need aFina 0.1.85 or newer and an aVoucher that sends the treatment; with older ones a card is a plain payment as before. Before updating those, map `voucher_use` for single-purpose and promotional cards, and add the three `/treatment/` members to your own minimisation policy if you have one: otherwise the orders wait. See [Gift cards used to pay](docs/export.md#gift-cards-used-to-pay).
 - Some orders that passed before now stop: a draft that has a discount, an NPR flag or another VAT code in Dolibarr is not validated (#22), and a cancellation does not go through when the order was changed in Dolibarr (#23).
 
 ### Added
@@ -23,6 +24,7 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - aDolibarr follows the invoices that Dolibarr links to an exported order: whether it is invoiced, paid or credited. It only reads Dolibarr and creates no invoice. What Dolibarr does not tell is shown as unknown, never as zero (#24). The Dolibarr field names are assumed from Dolibarr 20.0 and not yet confirmed against recorded answers (#25).
 - A review opens when Dolibarr says an order is invoiced but links no invoice, or when an order whose documents aFina gave to another service also has an invoice in Dolibarr (#24).
 - When Dolibarr unlinks an invoice from an order, the invoice is taken off the order in aFina. If it may carry money, a review asks you to check what aFina already counted (#27).
+- Gift cards used to pay are booked by their treatment: the part a single-purpose card paid is not taxed again, a promotional card is a discount, and a card of unknown treatment holds the export until a person decides. aDolibarr books nothing for expired cards.
 - aFina's capability overview shows what aDolibarr can do with a Dolibarr connection (#26).
 
 ### Changed
