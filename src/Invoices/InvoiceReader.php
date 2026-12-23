@@ -149,23 +149,21 @@ final class InvoiceReader
                 $after = $last;
             }
 
+            // A Dolibarr that ignores the page number answers with the same page again: what lies beyond it is unknown, so is the list.
+            // The page stays at the failed one, so a later run does not resume past it.
+            if ($paged && count($rows) >= 50 && (string) $rows[0]['id'] === ($progress['page_first'] ?? null)) {
+                throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr answered a later page of credit notes with the one before.');
+            }
+
             if ($paged) {
                 $progress['page'] = $page + 1;
+                $progress['page_first'] = $rows === [] ? null : (string) $rows[0]['id'];
             } else {
                 $progress['after'] = $after;
             }
 
             if (count($rows) < 50) {
                 break;
-            }
-
-            // A Dolibarr that ignores the page number answers with the same page again: what lies beyond it is unknown, so is the list.
-            if ($paged) {
-                if ((string) $rows[0]['id'] === ($progress['page_first'] ?? null)) {
-                    throw new DolibarrException('INVALID_RESPONSE', 'Dolibarr answered a later page of credit notes with the one before.');
-                }
-
-                $progress['page_first'] = (string) $rows[0]['id'];
             }
         }
 
