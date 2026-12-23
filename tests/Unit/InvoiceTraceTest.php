@@ -10,6 +10,17 @@ use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Invoices\PostingReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Finance\External\AdoptionTarget;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Outbox\OutboxPublisher;
+use Elcreator\aFina\Privacy\ErasurePepper;
+use Elcreator\aFina\Privacy\Erasures;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -657,29 +668,133 @@ it('opens an issuer review only for an active invoice, and closes it once the ac
     expect($tracer->trace('1001'))->review_code->toBe(InvoiceTracer::REVIEW_OTHER_ISSUER);
 });
 
-it('marks the binding of an invoice Dolibarr no longer links to the order unlinked, and keeps the others linked', function () {
+it('detaches the binding of an invoice Dolibarr no longer links to the order, keeps the others, and binds it again once listed', function () {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10', '11']);
     $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
     $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
     $tracer = adolibarrTracer($this->dolibarr);
     $tracer->trace('1001');
-    $link = fn (string $invoice) => (new ExternalReferenceRepository())->find($tracer->binding('1001', $invoice))?->metadata['link'];
+    $references = new ExternalReferenceRepository();
+    $link = fn (string $invoice) => $references->find($tracer->binding('1001', $invoice))?->metadata['link'];
 
     expect($link('10'))->toBe('linked')->and($link('11'))->toBe('linked');
 
     $this->dolibarr->order('2', ['11']);
     $tracer->trace('1001');
+    $tracer->trace('1001');
+    $history = $references->history($tracer->binding('1001', '10'));
 
-    expect($link('10'))->toBe('unlinked')
+    expect($link('10'))->toBeNull()
+        ->and($history)->toHaveCount(1)
+        ->and($history[0]->isLive())->toBeFalse()
+        ->and($history[0]->detachReason)->toBe(InvoiceTracer::DETACH_REASON)
         ->and($link('11'))->toBe('linked')
         ->and(DB::table(InvoiceStore::LINKS)->where('invoice_id', '10')->value('link'))->toBe('unlinked');
 
-    // Linked again later, it is linked again.
+    // Listed again, it is bound again: the same row, once, however often it is read.
     $this->dolibarr->order('2', ['10', '11']);
     $tracer->trace('1001');
+    $tracer->trace('1001');
+    $history = $references->history($tracer->binding('1001', '10'));
+
+    expect($link('10'))->toBe('linked')
+        ->and($history)->toHaveCount(1)
+        ->and($history[0]->isLive())->toBeTrue()
+        ->and(DB::table(InvoiceStore::LINKS)->where('invoice_id', '10')->value('link'))->toBe('linked');
+});
+
+it('only marks the binding unlinked on an aFina that cannot detach, and detaches it once aFina can', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
+    $old = new InvoiceTracer(new SyncScope(ADOLIBARR_INV_CONN, 'live'), new InvoiceReader(adolibarrClient($this->dolibarr->http())), new ExternalReferenceRepository(),
+        new InvoiceStore(), detaches: false);
+    $old->trace('1001');
+    $references = new ExternalReferenceRepository();
+    $link = fn (string $invoice) => $references->find($old->binding('1001', $invoice))?->metadata['link'];
+
+    $this->dolibarr->order('2', ['11']);
+    $old->trace('1001');
+
+    expect($link('10'))->toBe('unlinked')->and($link('11'))->toBe('linked');
+
+    // After the upgrade the row is unlinked already, so nothing is marked anew: the stale binding is detached all the same.
+    adolibarrTracer($this->dolibarr)->trace('1001');
+
+    expect($link('10'))->toBeNull()->and($link('11'))->toBe('linked')
+        ->and($references->history($old->binding('1001', '10'))[0]->detachReason)->toBe(InvoiceTracer::DETACH_REASON);
+
+    // An older aFina links it again as before.
+    $this->dolibarr->order('2', ['10', '11']);
+    $old->trace('1001');
 
     expect($link('10'))->toBe('linked');
+});
+
+it('lets a payment on an invoice unlinked from the second order bind only the first, in the kernel ledger', function () {
+    adolibarrInvoiceExport('1001', '2');
+    adolibarrInvoiceExport('1002', '3');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->order('3', ['10']);
+    $this->dolibarr->invoice('10', '150.00000000', ['2', '3'], '150.00000000');
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    $tracer->trace('1002');
+    $this->app->instance('app', $this->app);
+    $this->app->singleton(SubscriptionRegistry::class);
+    $this->app->singleton(EventPublisher::class, fn ($app) => new OutboxPublisher($app->make(SubscriptionRegistry::class), 'local'));
+    $this->app->singleton(ProviderRegistry::class);
+    $this->app->make(ProviderRegistry::class)->registerInternalSource('dolibarr');
+    $ledger = $this->app->make(ExternalMoneyLedger::class);
+    $observe = function (string $payment) use ($ledger): array {
+        $target = static fn (string $order) => new AdoptionTarget(new OrderIdentity('live', 'scommerce', $order), 'org-1', 'EUR', 15000,
+            new ExternalIdentity('dolibarr', 'invoice', '10', ADOLIBARR_INV_CONN, 'live'), 'FA2612-0010');
+        $ledger->observe(new ExternalMovement('dolibarr', ADOLIBARR_INV_CONN, 'live', 'org-1', ExternalMovement::PAYMENT, $payment, new Money(15000, 'EUR'),
+            [$target('1001'), $target('1002')], occurredAt: '2026-12-22T09:00:00.000Z'));
+        $candidates = json_decode((string) DB::table(ExternalMoneyLedger::TABLE)->where('remote_id', $payment)->value('candidates'), true);
+
+        return array_values(array_map(static fn (array $c) => $c['id'], array_filter($candidates, static fn (array $c) => $c['bound'])));
+    };
+
+    expect($observe('pay-1'))->toBe(['1001', '1002']);
+
+    $this->dolibarr->order('3', []);
+    $tracer->trace('1002');
+
+    expect($observe('pay-2'))->toBe(['1001']);
+
+    // Linked again, it binds both again.
+    $this->dolibarr->order('3', ['10']);
+    $tracer->trace('1002');
+
+    expect($observe('pay-3'))->toBe(['1001', '1002']);
+});
+
+it('never binds an erased subject again, and detaching its binding is no error', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '100.00000000');
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    putenv(ErasurePepper::ENV . '=' . str_repeat('ab', 32));
+
+    try {
+        (new Erasures())->remember('erasure-1', ['1001']);
+        $this->dolibarr->order('2', []);
+        $tracer->trace('1001');
+        $references = new ExternalReferenceRepository();
+
+        expect($references->find($tracer->binding('1001', '10')))->toBeNull();
+
+        $this->dolibarr->order('2', ['10']);
+        $tracer->trace('1001');
+
+        expect($references->find($tracer->binding('1001', '10')))->toBeNull();
+    } finally {
+        putenv(ErasurePepper::ENV);
+    }
 });
 
 it('makes the credit of an invoice unknown when a credit note has no status or one it does not know', function (array $status) {
