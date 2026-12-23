@@ -251,6 +251,15 @@ ones, and a VAT code is compared only with Dolibarr's earlier answers. The range
 receipts of the exports' deliveries and from the highest order Dolibarr lists, so an order deleted in Dolibarr is still
 found; an export whose delivery aFina has already pruned is found only up to 500 ids above the highest order left.
 
+### Declared capabilities
+
+On an aFina with the [capability registry](https://github.com/elcreator/aFina/blob/main/docs/accounting-capabilities.md)
+aDolibarr declares, for provider `dolibarr` and simulated evidence only (`DolibarrCapabilities`): invoice/sale
+`external_only` (issue the invoice in Dolibarr; aDolibarr follows it), and payment/sale and read_back `assisted`, with
+the limits of this page (field names assumed, no ledger read, unknown is never zero). Every other area stays
+unverified. The invoice gate reads the declared invoice level, so aFina's capability overview and `invoices.creation_refused`
+agree; without the registry the gate cannot create. A declaration aFina refuses leaves the provider unverified.
+
 ### What is not covered
 
 - A change that keeps all totals may leave the order out of Dolibarr's list of changes (MySQL keeps
@@ -358,7 +367,8 @@ ever completes it.
 
 ### Creating invoices
 
-aDolibarr creates an invoice only when the package can (it cannot yet), the connection allows it (`invoices.create`) and
+aDolibarr creates an invoice only when the package can (its declaration in aFina's capability registry says
+`external_only` for invoice/sale, so it cannot yet), the connection allows it (`invoices.create`) and
 aFina gave the order's documents to Dolibarr. An order aFina gave to another service, or to nobody yet, never gets one,
 so aDolibarr never makes a competing invoice. `adolibarr.order` lists what stands in the way under
 `invoices.creation_refused`: `capability`, `configuration`, `issuer_unknown` or `issuer:<service>`.

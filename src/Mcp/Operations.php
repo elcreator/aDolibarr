@@ -12,6 +12,7 @@ use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\LineBaseline;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
+use Elcreator\aDolibarr\Capabilities\DolibarrCapabilities;
 use Elcreator\aDolibarr\Invoices\InvoiceGate;
 use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Invoices\InvoiceTracer;
@@ -19,6 +20,7 @@ use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -824,7 +826,11 @@ final class Operations
         }
 
         $view = (new InvoiceStore())->view($connection->id(), $connection->environment(), $orderId);
-        $gate = new InvoiceGate(($this->config()['invoices']['create'] ?? false) === true, InvoiceTracer::issuer($this->app));
+        $gate = InvoiceGate::declared(
+            DolibarrCapabilities::available() && $this->app->bound(CapabilityRegistry::class) ? $this->app->make(CapabilityRegistry::class) : null,
+            ($this->config()['invoices']['create'] ?? false) === true,
+            InvoiceTracer::issuer($this->app),
+        );
 
         return $view === null ? null : $view + ['creation_refused' => $gate->refusals($connection->environment(), $source, $orderId)];
     }
