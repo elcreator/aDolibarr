@@ -141,11 +141,15 @@ An order of 43.20 with 7.20 VAT at 20 %, of which a card paid 24.00:
 - `voucher_use` `single_purpose`: the Dolibarr service of both lines, `31` or
   `{"id": 31, "vat_src_code": "SPV", "rate": 20}`. `vat_src_code` is the VAT code of the 0 % line. `rate` is the rate the
   card was sold at: it is needed when the order has several VAT rates or codes. Sold card, both lines and
-  the gift card payment type balance when they use the same liability account.
+  the gift card payment type balance when they use the same liability account. Lines at one rate with different VAT
+  codes cannot be told apart by `rate`; enter such an order by hand.
 - `voucher_use` `promotional`: the Dolibarr service of the discount.
 
 Without the `voucher_use` mapping an order that needs it waits with `UNMAPPED_VOUCHER_USE`. The line labels are
 `sales_order.single_purpose_label` and `sales_order.promotional_label`.
+
+These bookings are tested against a simulated Dolibarr only. That Dolibarr 20 stores, validates and invoices an order
+with these negative lines is not recorded yet, so check the first such order in your Dolibarr.
 
 **When a person decides.** aDolibarr never guesses a treatment. An export that waits is an ordinary failed delivery in
 aFina, shown like an unmapped product, and saving the named mapping redelivers it:
