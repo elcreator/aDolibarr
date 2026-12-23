@@ -2565,6 +2565,38 @@ it('splits a promotional card by the gross at each rate and never discounts a gi
         ->and(adolibarrSums($stack->sent['lines'])['total'])->toBe(46.6);
 })->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
 
+/** Four lines of 12.00, each at its own rate, and no shipping: an amount of 0.02 splits into quarters of a cent. */
+function adolibarrFourRates(object $stack, string $total): OrderSnapshot
+{
+    $stack->details->details = new OrderDetails(lineTaxes: [new LineTax(20.0), new LineTax(10.0), new LineTax(5.0), new LineTax(0.0)]);
+    $lines = array_map(static fn (int $i) => new OrderLine("60{$i}:0", 600 + $i, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '1',
+        adolibarrMoney('12.00'), adolibarrMoney('12.00'), true, true), range(0, 3));
+
+    return adolibarrOrder(['required' => false], $lines, $total);
+}
+
+it('never turns a share of a small promotional discount into a charge', function () {
+    $stack = adolibarrVoucherStack();
+    $stack->shop->orders['1001'] = adolibarrFourRates($stack, '48.00');
+    adolibarrPayWithCard($stack, '0.02', 'promotional', 4798);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        // One cent off at 10 % and one at 5 %.
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -0.00909, 10.0, ''], [32, -0.00952, 5.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('never gives a share of a small price adjustment the other sign', function (string $total, array $prices) {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr(), ['sales_order' => ['total_tolerance' => '0']]);
+    $stack->mappings->put(new MappingChange(ProductIdentity::DOMAIN, 'ADJUSTMENT', 9, ADOLIBARR_OCONN, 'live'));
+    $lines = $stack->builder->build(adolibarrFourRates($stack, $total), 4, 'card')->lines;
+    $adjustments = array_filter($lines, static fn (array $l) => str_starts_with($l['ref_ext'], 'evo:line:adjustment:'));
+
+    expect(array_column($adjustments, 'subprice', 'ref_ext'))->toBe($prices);
+})->with([
+    'below the lines' => ['47.98', ['evo:line:adjustment:2' => -0.00909, 'evo:line:adjustment:3' => -0.00952]],
+    'above the lines' => ['48.02', ['evo:line:adjustment:2' => 0.00909, 'evo:line:adjustment:3' => 0.00952]],
+]);
+
 it('names the card payment when it paid more than the lines it can pay, so a decision about it redelivers', function (string $treatment) {
     $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
     $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));

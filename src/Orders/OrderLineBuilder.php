@@ -273,7 +273,8 @@ final class OrderLineBuilder
     }
 
     /**
-     * An amount split by the gross of each rate; the first rate takes the rounding.
+     * An amount split by the gross of each rate; the first rate takes the rounding. Several small shares can round up to
+     * more than the amount: the last ones then give the excess back, so that no share gets the opposite sign.
      *
      * @param non-empty-list<array{gross: int}> $rates largest first
      * @return list<int>
@@ -283,6 +284,14 @@ final class OrderLineBuilder
         $weight = array_sum(array_column($rates, 'gross'));
         $shares = array_map(static fn (array $r) => (int) round($amount * $r['gross'] / $weight), $rates);
         $shares[0] += $amount - array_sum($shares);
+        $unit = $amount <=> 0;
+
+        for ($i = count($shares) - 1; $shares[0] * $unit < 0; $i--) {
+            if ($shares[$i] !== 0) {
+                $shares[$i] -= $unit;
+                $shares[0] += $unit;
+            }
+        }
 
         return $shares;
     }
