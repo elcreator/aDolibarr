@@ -168,6 +168,10 @@ aFina, shown like an unmapped product, and saving the named mapping redelivers i
   for a single-purpose card in an order with VAT, `voucher_use`. aVoucher does not tell aFina about money that went back onto a card, so a card
   in such an order may no longer count: decide it with `voucher_treatment`, for example `returned`.
 
+  One cause names no mapping and is permanent: the gift card payment is in another currency than the order (the error
+  names both). No `voucher_treatment` value, not even `returned`, changes that: enter the order in Dolibarr by hand and
+  ignore the delivery.
+
 **Not booked.** aDolibarr books nothing when a card expires or is voided: the liability of an expired card
 stays until a person releases it, in Dolibarr, and no income is booked by itself. A card used after the order was
 exported (possible with an empty `sales_order.paid_statuses`) changes nothing in Dolibarr.
