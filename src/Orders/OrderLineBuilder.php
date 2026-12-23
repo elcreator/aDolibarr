@@ -371,7 +371,7 @@ final class OrderLineBuilder
             $rates = implode(', ', array_map(static fn (array $g) => rtrim($g['rate'] . ' ' . $g['code']), $groups));
 
             throw self::unplaced("Order {$order->localId} has lines at {$rates} %; which of them the single-purpose gift card paid is not known.",
-                [...$payments->decisionKeys(VoucherUse::SINGLE_PURPOSE), self::VOUCHER_USE . ':' . VoucherUse::SINGLE_PURPOSE]);
+                [self::VOUCHER_USE . ':' . VoucherUse::SINGLE_PURPOSE, ...$payments->decisionKeys(VoucherUse::SINGLE_PURPOSE)]);
         }
 
         // A discount takes room from the card too, and another rate in the mapping may have more of it.

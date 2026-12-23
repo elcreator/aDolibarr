@@ -2539,10 +2539,11 @@ it('places a single-purpose card in an order with several VAT rates only by the 
     $stack = adolibarrVoucherStack();
     // 30.00 and shipping 4.80 at 20 %, 8.40 at 10 %.
     $stack->details->details = new OrderDetails(lineTaxes: [1 => new LineTax(rate: 10.0)]);
-    adolibarrPayWithCard($stack, '24.00', 'single_purpose', 1920);
+    $payment = adolibarrPayWithCard($stack, '24.00', 'single_purpose', 1920);
 
+    // The rate mapping comes first: adolibarr.status shows the first one.
     expect(($stack->run)()->dead)->toBe(1)
-        ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain('[voucher_use:single_purpose]')
+        ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("[voucher_use:single_purpose] [voucher_treatment:{$payment}]")
         ->and($stack->dolibarr->creates)->toBe(0);
 
     $revision = $stack->mappings->getExact(new MappingQuery('voucher_use', 'single_purpose', ADOLIBARR_OCONN, 'live'))->revision;
