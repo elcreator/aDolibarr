@@ -260,7 +260,10 @@ final class InvoiceTracer
         }
 
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
-        $rows = array_filter($this->store->links($connection, $environment, $orderId), fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
+        $all = $this->store->links($connection, $environment, $orderId);
+        // Once every unlinked invoice that may carry money is linked again, the money counted for the order is its own again.
+        $moneyLeft = array_filter($all, static fn (object $row) => $row->link === 'unlinked' && self::mayHoldMoney($row)) !== [];
+        $rows = array_filter($all, fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
             && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
         $invoices = count($rows);
         // An abandoned invoice is history: only an active one competes with the other service.
@@ -277,7 +280,7 @@ final class InvoiceTracer
             default => self::PENDING,
         };
 
-        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state)
+        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft)
             + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled && !$unbound)]);
     }
 
@@ -375,9 +378,9 @@ final class InvoiceTracer
     }
 
     /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */
-    private function review(?object $trace, string $state): array
+    private function review(?object $trace, string $state, bool $moneyLeft): array
     {
-        if ($trace?->review_code === self::REVIEW_UNLINKED_MONEY) {
+        if ($trace?->review_code === self::REVIEW_UNLINKED_MONEY && $moneyLeft) {
             return [];
         }
 

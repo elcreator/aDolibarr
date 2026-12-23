@@ -853,6 +853,26 @@ it('opens the money review on an aFina that cannot detach too, where the binding
     expect($old->trace('1001')->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY);
 });
 
+it('closes the money review at the reading that shows the unlinked invoice linked to the order again', function () {
+    adolibarrInvoiceExport('1001', '2');
+    $this->dolibarr->order('2', ['10', '11']);
+    $this->dolibarr->invoice('10', '100.00000000', ['2'], '0', 2);
+    $this->dolibarr->invoice('11', '50.00000000', ['2'], '50.00000000');
+    $this->dolibarr->payments['10'] = [['amount' => '100.00000000', 'type' => 'VIR', 'date' => 1796601600, 'ref' => 'PAY2612-0001']];
+    $tracer = adolibarrTracer($this->dolibarr);
+    $tracer->trace('1001');
+    $this->dolibarr->order('2', ['11']);
+    $open = $tracer->trace('1001');
+
+    expect($open->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY);
+
+    $this->dolibarr->order('2', ['10', '11']);
+    $closed = $tracer->trace('1001');
+
+    expect($closed->review_code)->toBeNull()->and($closed->review_revision)->toBe($open->review_revision + 1)
+        ->and($closed->decided_by)->toBeNull();
+});
+
 it('never binds an erased subject again, and detaching its binding is no error', function (bool $removed) {
     adolibarrInvoiceExport('1001', '2');
     $this->dolibarr->order('2', ['10']);

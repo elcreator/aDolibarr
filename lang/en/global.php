@@ -88,7 +88,7 @@ return [
     'invoice_review_other_issuer' => 'Dolibarr has an invoice of order :order, whose documents aFina gave to another service',
     'invoice_review_other_issuer_remedy' => 'One sale needs one invoice. Decide with the accountant which one counts: cancel the other in its own service, or give the order to another service in aFina, then read Dolibarr again.',
     'invoice_review_unlinked_money' => 'Dolibarr unlinked an invoice from order :order, and aFina may still count its money for the order',
-    'invoice_review_unlinked_money_remedy' => 'aFina no longer takes new money of the invoice for this order, but keeps the payments, credits and write-offs of it that it counted for the order already. Check with the accountant those of the invoices listed here in the order\'s money in aFina, and correct what is not the order\'s money; then confirm that you checked it.',
+    'invoice_review_unlinked_money_remedy' => 'aFina keeps the payments, credits and write-offs of the invoice that it counted for the order already. Check with the accountant those of the invoices listed here in the order\'s money in aFina, and correct what is not the order\'s money; then confirm that you checked it. Linked to the order again in Dolibarr, the invoices close the review at the next reading.',
     'invoice_review_money_checked' => 'I checked the money',
     'invoice_review_recheck' => 'Read Dolibarr again',
     'invoice_review_link' => 'Link an invoice',
