@@ -35,8 +35,9 @@ uses up an attempt.
 Connection failures, 502, 503, 504 and a `Retry-After` pause without this check.
 
 Errors of one order stay plain retries that use up attempts, so they never stop other orders:
-`UNMAPPED_*`, `VOUCHER_TREATMENT_UNKNOWN`, `INVALID_RESPONSE`, a `RATE_LIMITED` without `Retry-After` and a bare 500, which
-Dolibarr answers for one order it cannot store. Waiting for the shop (`AWAITING_PAYMENT_RECORD`) or
+`UNMAPPED_*`, `VOUCHER_TREATMENT_UNKNOWN`, `VOUCHER_USE_UNPLACED` (except for a gift card payment in
+[another currency](export.md#gift-cards-used-to-pay), which is permanent), `INVALID_RESPONSE`, a `RATE_LIMITED` without
+`Retry-After` and a bare 500, which Dolibarr answers for one order it cannot store. Waiting for the shop (`AWAITING_PAYMENT_RECORD`) or
 for an export (`AWAITING_ORDER_EXPORT`) is a park, which uses up nothing.
 
 A cancellation that meets a changed or unclear Dolibarr order either waits for a person
