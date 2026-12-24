@@ -111,7 +111,7 @@ final class MoneyReporter
             return [];
         }
 
-        $invoice = new ExternalIdentity(DolibarrConnector::ID, InvoiceTracer::ENTITY, $facts->id, $scope->connectionId, $scope->environment);
+        $invoice = InvoiceTracer::identity($scope, $facts->id);
         $bound = [];
 
         foreach ($this->references->reverse($invoice) as $reference) {

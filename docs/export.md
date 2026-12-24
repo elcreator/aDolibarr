@@ -400,17 +400,21 @@ exposes the ledger. A reader that fails makes it `unknown` for that reading.
 
 ### Reviews
 
-Two cases wait in aFina's Reviews tab under *Dolibarr invoices of exported orders*. Resolve and Dismiss are refused:
+Four cases can wait in aFina's Reviews tab under *Dolibarr invoices of exported orders*. Resolve and Dismiss are refused:
 only an action closes them, and the actor, the action and the reason are kept with the order's trace.
 
 | Code | What it means | Actions |
 | --- | --- | --- |
 | `INVOICE_LINK_MISSING` | Dolibarr says the order is invoiced (`billed`), but links no invoice to it. | *Read Dolibarr again* after the accountant linked the invoice to the order in Dolibarr. *Link an invoice* with its id: aDolibarr links it once Dolibarr shows an issued invoice (not a draft, not a credit note) of the order's thirdparty, and keeps that link. |
 | `INVOICE_OTHER_ISSUER` | aFina gave the order's documents to another service (see aFina's [one invoicing service per order](https://github.com/elcreator/aFina/blob/main/docs/document-issuers.md)), and Dolibarr has an invoice of it too. | *Read Dolibarr again* after the accountant cancelled one of the two invoices, or after the order was given to another service in aFina. |
-| `INVOICE_UNLINKED_MONEY` | Dolibarr unlinked an invoice from the order that may carry money (a payment, a credit note, paid or abandoned, or not fully read). aFina's money ledger keeps what it already counted for the order on that invoice; there is no call to take it off. | *I checked the money* once the accountant checked those payments, credits and write-offs in aFina and corrected what is not the order's money. The invoice ids are in the review's details. While it is open, it stands in for the order's other reviews. |
+| `INVOICE_UNLINKED_MONEY` | Dolibarr unlinked an invoice from the order that may carry money (a payment, a credit note, paid or abandoned, or not fully read). It opens only when aFina's money ledger cannot be told of the unlink: before aFina 0.1.86 or its migration, or for an old export whose shop order cannot be read. The ledger then keeps what it already counted for the order on that invoice. | *I checked the money* once the accountant checked those payments, credits and write-offs in aFina and corrected what is not the order's money. The invoice ids are in the review's details. While it is open, it stands in for the order's other reviews. |
+| `INVOICE_BINDING_CONFLICT` | From aFina 0.1.86: aFina's references keep an invoice of the order under another invoice id, and aFina never replaces it by itself. The invoice is not bound, so its money does not count for the order. The details list the invoice (`invoice_ids`) and the id that has its place (`bound_ids`). | *Read Dolibarr again* after the binding was corrected in aFina. |
 
-A money review closes by a person's answer, or when a reading shows every unlinked invoice that may carry money linked
-to the order again. Any other review closes only when a fresh reading shows the cause gone. When it is still there, the
+A money review is about the unlinked invoices that may carry money and that nobody checked yet: the ids in its details.
+It closes by a person's answer, or when a reading shows all of them linked to the order again. From aFina 0.1.86 the
+next reading of the order also hands one that is still open over to the ledger, once, and closes it: the order's trace
+keeps `handed_over` and a note with those invoice ids. An invoice whose money a person checked before is not asked about
+or handed over again, unless it is linked and unlinked anew, or its binding is found still in place. Any other review closes only when a fresh reading shows the cause gone. When it is still there, the
 action says so and the review stays open. A review keeps the environment it was opened in: once its connection works in
 another one, its actions are refused, since the order of the same id there is another order.
 
@@ -472,7 +476,8 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 - Switched off again, nothing is reported or withdrawn any more; what aFina counted stays, and its open reviews can still
   be decided.
 - An invoice aDolibarr no longer follows, because Dolibarr unlinked it from its last order, is not read again, so a
-  payment removed from it later is not withdrawn. The `INVOICE_UNLINKED_MONEY` review covers it.
+  payment removed from it later is not withdrawn. aFina's review of the unlinked invoice's payment covers it
+  (`EXTERNAL_MONEY_UNBOUND`), or `INVOICE_UNLINKED_MONEY` on an older aFina.
 
 ### What is not covered
 
@@ -485,10 +490,19 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 - An invoice that Dolibarr no longer links to the order is marked `unlinked` in the trace, which keeps it as history,
   and from aFina 0.1.84 on its binding in aFina's references is detached (reason `dolibarr_unlinked`): the invoice no
   longer binds the order, so aFina's money ledger no longer takes its new payments for money of that order. Listed again,
-  the invoice is bound again. On an older aFina the binding is only marked `unlinked` and still binds the order. Money the
-  ledger counted for the order before the unlink stays counted either way (aFina has no call to take it off): when the
-  invoice may carry money, an `INVOICE_UNLINKED_MONEY` review asks a person to check it. A payment Dolibarr recorded after
-  the last reading of the invoice and before the unlink is not seen by that check.
+  the invoice is bound again. On an older aFina the binding is only marked `unlinked` and still binds the order. From
+  aFina 0.1.86 on, aDolibarr tells the money ledger in the same transaction, also while `invoices.report_money` is off:
+  credits counted through the invoice are taken off the order, and each payment waits for a person as
+  `EXTERNAL_MONEY_UNBOUND` in aFina's external money reviews (see aFina's [An unlinked
+  invoice](https://github.com/elcreator/aFina/blob/main/docs/external-money.md#an-unlinked-invoice)). Linked again, the
+  money counts again at the next report, so with `invoices.report_money` off a person decides that review. Money counted
+  before aFina's 0.1.86 migration has no invoice kept with it, so aFina asks a person about it whichever invoice of the
+  order was unlinked. On an older
+  aFina the money stays counted, and an `INVOICE_UNLINKED_MONEY` review asks a person to check it when the invoice may
+  carry money. A payment Dolibarr recorded after the last reading of the invoice and before the unlink was never counted.
+- When aFina refuses to bind an invoice, aFina 0.1.86 says why: a binding other workers keep changing is tried again in
+  the next run, one that another invoice id holds opens `INVOICE_BINDING_CONFLICT`, and an erased subject is not bound
+  again. On an older aFina any refusal but an erasure is tried again after `invoices.interval_hours`.
 - `GET invoices/{id}/payments` also lists the credit notes and deposits applied to the invoice, with the credit note's ref
   (20.0.4 source, not yet recorded); the payment status counts them as payments and the credit status counts the credit
   notes made out against the invoice, so such a credit shows in both. The reports to aFina's money ledger count it once

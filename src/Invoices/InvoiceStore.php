@@ -93,10 +93,22 @@ final class InvoiceStore
         $ids = array_map('strval', (clone $query)->pluck('invoice_id')->all());
 
         if ($ids !== []) {
-            $query->update(['link' => 'unlinked', 'changed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+            $query->update(['link' => 'unlinked', 'money_settled_at' => null, 'changed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
         }
 
         return $ids;
+    }
+
+    /**
+     * Records whether a money review still waits for unlinked invoices of the order.
+     *
+     * @param list<string>|null $invoiceIds null for every unlinked one
+     */
+    public function settleMoney(string $connectionId, string $environment, string $orderId, ?array $invoiceIds = null, bool $settled = true): void
+    {
+        DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId, 'link' => 'unlinked'])
+            ->when($invoiceIds !== null, static fn ($q) => $q->whereIn('invoice_id', $invoiceIds))
+            ->update(['money_settled_at' => $settled ? Carbon::now() : null]);
     }
 
     /**

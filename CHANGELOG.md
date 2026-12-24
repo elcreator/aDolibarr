@@ -9,7 +9,7 @@ Changes since 0.1.10. The number in brackets is the pull request.
 
 ### Upgrade notes
 
-- Update aFina first. aDolibarr now needs aFina 0.1.81 or newer (#23). aFina 0.1.84 or newer is needed to detach an invoice that Dolibarr unlinked, and to find every old export (#27).
+- Update aFina first. aDolibarr now needs aFina 0.1.81 or newer (#23). aFina 0.1.84 or newer is needed to detach an invoice that Dolibarr unlinked, and to find every old export (#27). aFina 0.1.86 or newer, with its migrations run, is needed to settle the money of such an invoice in aFina.
 - Run `php artisan migrate`: aDolibarr now has database tables of its own (#24).
 - The site needs its `schedule:run` cron line. The new command `adolibarr:recheck` runs every 15 minutes and reads exported orders and their invoices again (#23, #24).
 - The first runs read the orders exported earlier, a part in each run, and open a review for every order that was changed in Dolibarr. To start later, set `recheck.interval_minutes` to `0` (#23).
@@ -24,6 +24,8 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - aDolibarr follows the invoices that Dolibarr links to an exported order: whether it is invoiced, paid or credited. It only reads Dolibarr and creates no invoice. What Dolibarr does not tell is shown as unknown, never as zero (#24). The Dolibarr field names are assumed from Dolibarr 20.0 and not yet confirmed against recorded answers (#25).
 - A review opens when Dolibarr says an order is invoiced but links no invoice, or when an order whose documents aFina gave to another service also has an invoice in Dolibarr (#24).
 - When Dolibarr unlinks an invoice from an order, the invoice is taken off the order in aFina. If it may carry money, a review asks you to check what aFina already counted (#27).
+- With aFina 0.1.86 or newer, aFina settles the money of an unlinked invoice itself: credits are taken off the order, and aFina asks you about each payment. aDolibarr then opens no money review of its own, and hands those still open over to aFina at the next reading of the order. An invoice whose money you already checked is not handed over.
+- With aFina 0.1.86 or newer, a review opens when aFina keeps an invoice of an order under another invoice id. A binding that other workers were changing is tried again in the next run.
 - Gift cards used to pay are booked by their treatment: the part a single-purpose card paid is not taxed again, a promotional card is a discount, and a card of unknown treatment holds the export until a person decides. aDolibarr books nothing for expired cards.
 - aFina's capability overview shows what aDolibarr can do with a Dolibarr connection (#26).
 - The payments and credit notes on the invoices of an order can count for the order in aFina. This is off: switch on `invoices.report_money` only where customers pay into Dolibarr directly. It needs aFina 0.1.82 or newer and `php artisan migrate`. See [Money in the ledger](docs/export.md#money-in-the-ledger).
