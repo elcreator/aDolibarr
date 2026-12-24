@@ -14,8 +14,12 @@ use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Privacy\Erasures;
+use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceConflictException;
+use Elcreator\aFina\References\ReferenceContentionException;
+use Elcreator\aFina\References\ReferenceErasedException;
 use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFina\Review\ReviewException;
@@ -42,13 +46,25 @@ final class InvoiceTracer
     /** Another service issues the order's documents, and Dolibarr has an invoice of it too. */
     public const REVIEW_OTHER_ISSUER = 'INVOICE_OTHER_ISSUER';
     /**
-     * A detached invoice may carry money aFina's ledger counts for the order already: the ledger keeps an adopted movement,
-     * so a person checks it. It closes only by their answer, never by a reading.
+     * A detached invoice may carry money aFina's ledger counts for the order already, and the ledger cannot be told of the
+     * detach (see UnlinkedMoney), so a person checks it. It closes by their answer, once the ledger can be told, or once
+     * the invoice is linked again.
      */
     public const REVIEW_UNLINKED_MONEY = 'INVOICE_UNLINKED_MONEY';
+    /** aFina has the order's binding to the invoice under another invoice id, and never replaces it by itself. */
+    public const REVIEW_CONFLICT = 'INVOICE_BINDING_CONFLICT';
+
+    /** decided_by and decided_action of a money review closed because the ledger was told instead. */
+    public const SYSTEM = 'aDolibarr';
+    public const HANDED_OVER = 'handed_over';
 
     /** Reason code of a binding ended because Dolibarr no longer links the invoice to the order. */
     public const DETACH_REASON = 'dolibarr_unlinked';
+
+    /** Why aFina did not bind an invoice: other workers kept changing the binding, another id has it, or (before 0.1.86) not said. */
+    private const CONTENDED = 'contended';
+    private const CONFLICT = 'conflict';
+    private const REFUSED = 'refused';
 
     /**
      * @param \Closure(string $environment, string $source, string $orderId): ?string $issuer the service aFina gave the
@@ -64,6 +80,7 @@ final class InvoiceTracer
         private int $staleDays = 7,
         private ?bool $detaches = null,
         private ?MoneyReporter $money = null,
+        private ?UnlinkedMoney $unlinkedMoney = null,
     ) {
         // aFina before 0.1.84 cannot end a binding: the binding is only marked unlinked there.
         $this->detaches ??= method_exists($this->references, 'detach');
@@ -78,20 +95,23 @@ final class InvoiceTracer
     public static function make(OrderAccess $access, Container $app, array $config): self
     {
         $invoices = (array) ($config['invoices'] ?? []);
-        $money = ($invoices['report_money'] ?? false) === true && MoneyReporter::supported()
-            ? new MoneyReporter($app->make(ExternalMoneyLedger::class), $app->make(ExternalReferenceRepository::class), static function (string $orderId) use ($access): ?array {
-                try {
-                    $order = $access->shop()->get($orderId);
+        $shop = static function (string $orderId) use ($access): ?array {
+            try {
+                $order = $access->shop()->get($orderId);
 
-                    return ['source' => $order->source, 'total' => $order->total];
-                } catch (\Throwable) {
-                    return null;
-                }
-            }) : null;
+                return ['source' => $order->source, 'total' => $order->total];
+            } catch (\Throwable) {
+                return null;
+            }
+        };
+        $money = ($invoices['report_money'] ?? false) === true && MoneyReporter::supported()
+            ? new MoneyReporter($app->make(ExternalMoneyLedger::class), $app->make(ExternalReferenceRepository::class), $shop) : null;
+        // Resolved only when an invoice was unlinked.
+        $unlinked = UnlinkedMoney::supported() ? new UnlinkedMoney(static fn () => $app->make(ExternalMoneyLedger::class), $shop) : null;
 
         return new self($access->scope, new InvoiceReader($access->client(), $app->bound(PostingReader::class) ? $app->make(PostingReader::class) : null),
             $app->make(ExternalReferenceRepository::class), new InvoiceStore(), self::issuer($app),
-            max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)), money: $money);
+            max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)), money: $money, unlinkedMoney: $unlinked);
     }
 
     /**
@@ -196,7 +216,8 @@ final class InvoiceTracer
         $todo = $cursor === false ? $ids : array_merge(array_slice($ids, $cursor), array_filter(array_slice($ids, 0, $cursor), fn (string $id) => !in_array($id, $stored, true)));
         $resumed = json_decode((string) ($previous?->resume_progress ?? ''), true);
 
-        $unbound = false;
+        // Bindings aFina refused, by the reason; and whether a detach did not apply.
+        [$refused, $unbound] = [[], false];
 
         foreach ($todo as $id) {
             // What a run read of an invoice before its bound: only that invoice goes on from it.
@@ -226,7 +247,7 @@ final class InvoiceTracer
             $link = in_array($id, $manual, true) ? 'manual' : 'linked';
 
             // An erased subject is never bound again; any other refusal leaves the invoice out of the ledger, so the order is read again soon.
-            $unbound = $invoice !== null && $this->bind($orderId, $id, $link) || $unbound;
+            $refused[] = $invoice === null ? null : $this->bind($orderId, $id, $link);
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());
             // Also when nothing changed: the ledger takes a repeat as nothing, and a report it refused before is made again.
@@ -237,42 +258,11 @@ final class InvoiceTracer
         foreach ($known as $row) {
             if (in_array((string) $row->invoice_id, $ids, true) && !in_array((string) $row->invoice_id, $todo, true) && in_array($row->link, ['linked', 'manual'], true)
                 && $row->invoice_status !== 'gone' && $this->references->find($this->binding($orderId, (string) $row->invoice_id))?->externalId !== (string) $row->invoice_id) {
-                $unbound = $this->bind($orderId, (string) $row->invoice_id, (string) $row->link) || $unbound;
+                $refused[] = $this->bind($orderId, (string) $row->invoice_id, (string) $row->link);
             }
         }
 
-        if ($linked !== null) {
-            // The binding ends with the row, which stays unlinked as history; a later link binds the invoice again.
-            DB::transaction(function () use ($connection, $environment, $orderId, $linked, &$unbound, &$previous) {
-                $marked = $this->store->unlink($connection, $environment, $orderId, $linked);
-                $rows = $this->store->links($connection, $environment, $orderId);
-
-                // The ledger keeps what it adopted on the invoice before (aFina has no call to take it off): a person checks it.
-                // Opened with the unlink, once per unlink, so no crash between them loses it.
-                if (array_filter($rows, static fn (object $row) => in_array((string) $row->invoice_id, $marked, true) && self::mayHoldMoney($row)) !== []) {
-                    $current = $this->store->trace($connection, $environment, $orderId);
-                    $previous = $current?->review_code === self::REVIEW_UNLINKED_MONEY ? $current
-                        : $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
-                            'review_revision' => (int) ($current?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
-                }
-
-                if (!$this->detaches) {
-                    foreach ($marked as $id) {
-                        $this->invalidate($this->binding($orderId, $id));
-                    }
-
-                    return;
-                }
-
-                // Every unlinked row, not only those marked now: one an older aFina only marked is detached too. Idempotent.
-                foreach ($rows as $row) {
-                    if ($row->link === 'unlinked' && !in_array((string) $row->invoice_id, $linked, true)) {
-                        // Answered live when another worker changed the binding meanwhile: the detach did not apply, so read the order again soon.
-                        $unbound = $this->references->detach($this->binding($orderId, (string) $row->invoice_id), self::DETACH_REASON)?->isLive() === true || $unbound;
-                    }
-                }
-            });
-        }
+        $previous = $this->endUnlinked($orderId, $source, $linked, $previous, $unbound);
 
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
         $all = $this->store->links($connection, $environment, $orderId);
@@ -295,8 +285,93 @@ final class InvoiceTracer
             default => self::PENDING,
         };
 
-        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft)
-            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $this->next($state === self::LINKED && $settled && !$unbound)]);
+        $refused = array_filter($refused);
+        // Contention passes by itself: the next run tries again.
+        $next = in_array(self::CONTENDED, $refused, true) ? Carbon::now() : $this->next($state === self::LINKED && $settled && !$unbound && $refused === []);
+
+        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft, in_array(self::CONFLICT, $refused, true))
+            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);
+    }
+
+    /**
+     * Ends the bindings of the invoices Dolibarr no longer links to the order, and tells aFina's ledger in the same
+     * transaction, so no crash between them loses the money. Where the ledger cannot be told, a review asks a person; one
+     * open from before is handed over to the ledger once it can. The rows stay unlinked as history; a later link binds again.
+     *
+     * @param list<string>|null $linked the invoices Dolibarr links; null when it does not say: nothing is unlinked then
+     * @param bool $unbound set when a detach did not apply
+     * @return object|null the trace as it is now
+     */
+    private function endUnlinked(string $orderId, string $source, ?array $linked, ?object $previous, bool &$unbound): ?object
+    {
+        [$connection, $environment] = [$this->scope->connectionId, $this->scope->environment];
+        $rows = array_filter($this->store->links($connection, $environment, $orderId), static fn (object $row) => $row->link === 'unlinked'
+            || ($linked !== null && $row->link === 'linked' && !in_array((string) $row->invoice_id, $linked, true)));
+
+        if ($rows === []) {
+            return $previous;
+        }
+
+        // Before the transaction: it may read the shop.
+        $order = $this->unlinkedMoney?->order($this->scope, $orderId, $source);
+
+        return DB::transaction(function () use ($connection, $environment, $orderId, $linked, $previous, $order, &$unbound) {
+            $marked = $linked === null ? [] : $this->store->unlink($connection, $environment, $orderId, $linked);
+            // One Dolibarr lists again but this cycle has not read yet is not among them.
+            $rows = array_filter($this->store->links($connection, $environment, $orderId), static fn (object $row) => $row->link === 'unlinked'
+                && !in_array((string) $row->invoice_id, $linked ?? [], true));
+            $trace = $this->store->trace($connection, $environment, $orderId);
+            $open = $trace?->review_code === self::REVIEW_UNLINKED_MONEY;
+            $ended = array_filter($rows, fn (object $row) => in_array((string) $row->invoice_id, $marked, true)
+                || ($this->unlinkedMoney !== null && $this->stillBound($orderId, (string) $row->invoice_id, $trace)));
+            $held = array_filter($rows, self::mayHoldMoney(...));
+
+            if ($order !== null) {
+                // Before the detach: aFina locks the order's money first and then the reference.
+                foreach ($ended + ($open ? $held : []) as $row) {
+                    $this->unlinkedMoney->unbound($this->scope, $order, (string) $row->invoice_id);
+                }
+
+                if ($open && $held !== []) {
+                    $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => null, 'review_revision' => (int) $trace->review_revision + 1,
+                        'review_opened_at' => null, 'decided_by' => self::SYSTEM, 'decided_action' => self::HANDED_OVER, 'decided_at' => Carbon::now(),
+                        'decided_reason' => 'aFina looks at the money of the unlinked invoices itself now; what needs a person is in its external money reviews. Invoices: '
+                            . implode(', ', array_map(static fn (object $row) => (string) $row->invoice_id, $held))]);
+                }
+            } elseif ($open) {
+                $previous = $trace;
+            } elseif (array_intersect_key($held, $ended) !== []) {
+                $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
+                    'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
+            }
+
+            if (!$this->detaches) {
+                foreach ($marked as $id) {
+                    $this->invalidate($this->binding($orderId, $id));
+                }
+
+                return $previous;
+            }
+
+            // Every unlinked row, not only those marked now: one an older aFina only marked is detached too. Idempotent.
+            foreach ($rows as $row) {
+                // Answered live when another worker changed the binding meanwhile: the detach did not apply, so read the order again soon.
+                $unbound = $this->references->detach($this->binding($orderId, (string) $row->invoice_id), self::DETACH_REASON)?->isLive() === true || $unbound;
+            }
+
+            return $previous;
+        });
+    }
+
+    /**
+     * Whether an invoice unlinked before is still bound: a detach that did not apply, after which the ledger may have counted
+     * its money again. One an older aFina only marked is left out once a person answered its money review.
+     */
+    private function stillBound(string $orderId, string $invoiceId, ?object $trace): bool
+    {
+        $reference = $this->references->find($this->binding($orderId, $invoiceId));
+
+        return $reference !== null && !(($reference->metadata['link'] ?? null) === 'unlinked' && $trace?->decided_action === InvoiceReviews::MONEY_CHECKED);
     }
 
     /**
@@ -359,19 +434,37 @@ final class InvoiceTracer
     /** The order's local identity for its binding to one invoice. */
     public function binding(string $orderId, string $invoiceId): ReferenceQuery
     {
-        return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $this->scope->connectionId, $this->scope->environment, role: $invoiceId);
+        return self::bindingOf($this->scope, $orderId, $invoiceId);
     }
 
-    /** @return bool true when aFina refused the binding of a subject that is not erased */
-    private function bind(string $orderId, string $invoiceId, string $link): bool
+    public static function bindingOf(SyncScope $scope, string $orderId, string $invoiceId): ReferenceQuery
+    {
+        return new ReferenceQuery(DolibarrConnector::ID, self::ENTITY, 'order', $orderId, $scope->connectionId, $scope->environment, role: $invoiceId);
+    }
+
+    /** The invoice as aFina's references and money ledger name it. */
+    public static function identity(SyncScope $scope, string $invoiceId): ExternalIdentity
+    {
+        return new ExternalIdentity(DolibarrConnector::ID, self::ENTITY, $invoiceId, $scope->connectionId, $scope->environment);
+    }
+
+    /** @return string|null why aFina refused the binding; null when it is bound, or never will be because its subject was erased */
+    private function bind(string $orderId, string $invoiceId, string $link): ?string
     {
         try {
             $this->references->attach(new ReferenceBinding($this->binding($orderId, $invoiceId), $invoiceId, ['link' => $link]));
+        } catch (ReferenceErasedException) {
+            return null;
+        } catch (ReferenceContentionException) {
+            return self::CONTENDED;
+        } catch (ReferenceConflictException) {
+            return self::CONFLICT;
         } catch (ReferenceException) {
-            return !$this->erased($orderId, $invoiceId);
+            // aFina before 0.1.86 throws only this one.
+            return $this->erased($orderId, $invoiceId) ? null : self::REFUSED;
         }
 
-        return false;
+        return null;
     }
 
     private function erased(string $orderId, string $invoiceId): bool
@@ -388,12 +481,12 @@ final class InvoiceTracer
         try {
             $reference === null || $this->references->attach(new ReferenceBinding($binding, $reference->externalId, ['link' => 'unlinked']));
         } catch (ReferenceException) {
-            // An erased subject is not bound again; the unlinked row is enough.
+            // Only aFina before 0.1.84 comes here, which has no types of refusal; the unlinked row is enough.
         }
     }
 
     /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */
-    private function review(?object $trace, string $state, bool $moneyLeft): array
+    private function review(?object $trace, string $state, bool $moneyLeft, bool $conflict): array
     {
         if ($trace?->review_code === self::REVIEW_UNLINKED_MONEY && $moneyLeft) {
             return [];
@@ -402,7 +495,7 @@ final class InvoiceTracer
         $code = match ($state) {
             self::MISSING_LINK => self::REVIEW_MISSING,
             self::OTHER_ISSUER => self::REVIEW_OTHER_ISSUER,
-            default => null,
+            default => $conflict ? self::REVIEW_CONFLICT : null,
         };
 
         if ($code === ($trace?->review_code)) {
