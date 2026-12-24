@@ -12,8 +12,9 @@ The export is idempotent (found again by `ref_ext`), keeps the shop's VAT and to
   repeated export never creates a second order.
 - Lines in the shop's order with the shop's VAT rates or your mapped rates and VAT codes; tax and
   total mismatches stop the export instead of being covered up.
-- Gift cards (multi-purpose vouchers) exported as a liability at 0 % VAT, and a gift card payment
-  mapped as a payment method, not a discount.
+- Gift cards (multi-purpose vouchers) sold are exported as a liability at 0 % VAT. A card used to pay is booked by its
+  treatment: a payment, a payment not taxed again, or a discount
+  ([Gift cards used to pay](docs/export.md#gift-cards-used-to-pay)).
 - Cancelled and fully refunded shop orders cancel the exported Dolibarr order, while it is
   validated, not invoiced, without shipments and as it was exported.
 - Orders that are changed, reopened, cancelled or deleted in Dolibarr after their export are found on a
@@ -90,6 +91,7 @@ order was changed in Dolibarr. Set `recheck.interval_minutes` to `0` first if yo
   policy, the currency and mapping values, and a [reference of every option](docs/configuration.md#reference).
 - [Order export](docs/export.md): order lines, taxes, gift cards, paid orders only, cancelled and
   refunded orders, and how completed exports are checked.
+- [Legal basis](docs/legal-basis.md): the laws the gift card bookings follow.
 - [Retries and outages](docs/troubleshooting.md): refused writes, Dolibarr outages and timeouts.
 - [MCP tools](docs/mcp.md): the `adolibarr.*` tools for AI agents.
 - [Videos](docs/videos.md): the export on a real shop.

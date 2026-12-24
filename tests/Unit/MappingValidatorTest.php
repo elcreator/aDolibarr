@@ -63,6 +63,20 @@ it('stores an existing product, voucher product and warehouse id as a number', f
     'payment type' => ['payment_method', '6', 6],
     'shipping method' => ['shipping_method', '1', 1],
     'tax rate' => ['tax_rate', '20', 20],
+    'use of a single-purpose card' => ['voucher_use', '{"id": "12", "rate": 20}', ['id' => 12, 'rate' => 20]],
+    'a decision about a card payment' => ['voucher_treatment', 'multi_purpose', 'multi_purpose'],
+]);
+
+it('refuses a treatment that is none and a voucher rate that is none, without asking Dolibarr', function (string $domain, string $value, string $message) {
+    $refused = adolibarrKernelSave($this->app, $this->connection->id(), $domain, $value, str_starts_with($value, '{') ? ['json' => true] : []);
+
+    expect($refused)->toBeInstanceOf(AdminFailure::class)
+        ->and($refused->getMessage())->toContain($message)
+        ->and(count($this->dolibarr->http->recorded()))->toBe(0)
+        ->and(DB::table('afina_mappings')->count())->toBe(0);
+})->with([
+    'unknown is no decision' => ['voucher_treatment', 'unknown', 'single_purpose, multi_purpose, promotional, customer_credit, returned'],
+    'a rate above 100' => ['voucher_use', '{"id": 12, "rate": 120}', 'percent from 0 to 100'],
 ]);
 
 it('refuses a product ref with the id Dolibarr has for it, and saves nothing', function () {

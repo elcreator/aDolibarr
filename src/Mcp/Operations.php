@@ -64,7 +64,7 @@ final class Operations
 
     public const LOOKUP_TYPES = ['product', 'thirdparty', 'bank_account', 'payment_type', 'shipping_method', 'warehouse'];
 
-    /** The Dolibarr list each mapping domain takes its value from (adolibarr.lookup type); null: a number. */
+    /** The Dolibarr list each mapping domain takes its value from (adolibarr.lookup type); null: none, a number or a treatment. */
     public const DOMAIN_LOOKUP = MappingValueCheck::DOMAIN_LOOKUP;
 
     /** Dolibarr sales order statuses (Commande::STATUS_*). */

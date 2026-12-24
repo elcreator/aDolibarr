@@ -6,12 +6,15 @@ use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Orders\OrderPaymentsReader;
+use Elcreator\aDolibarr\Orders\VoucherUse;
 use Elcreator\aFina\Connectors\MappingCheck;
 
 /**
  * The one check of a mapping value the order export reads, for the aFina manager form and
  * `afina.mapping.save` / `adolibarr.mapping.save` alike (aFina K28): a Dolibarr id that exists
- * (or JSON with `id`), a rate, or for tax_code a rate or `{rate, vat_src_code}`.
+ * (or JSON with `id`), a rate, for tax_code a rate or `{rate, vat_src_code}`, or for
+ * voucher_treatment what a person decided about one gift card payment.
  *
  * A product ref, a payment or shipping code or a warehouse ref typed instead of the id is refused
  * with the id it belongs to as the suggested value; nothing is substituted unasked. A Dolibarr
@@ -20,15 +23,17 @@ use Elcreator\aFina\Connectors\MappingCheck;
  */
 final class MappingValueCheck
 {
-    /** The Dolibarr list each mapping domain takes its value from (adolibarr.lookup type); null: a rate. */
+    /** The Dolibarr list each mapping domain takes its value from (adolibarr.lookup type); null: none, a rate or a treatment. */
     public const DOMAIN_LOOKUP = [
         ProductIdentity::DOMAIN => 'product',
         OrderLineBuilder::VOUCHER_PRODUCT => 'product',
+        OrderLineBuilder::VOUCHER_USE => 'product',
         OrderLineBuilder::PAYMENT_METHOD => 'payment_type',
         OrderLineBuilder::SHIPPING_METHOD => 'shipping_method',
         OrderLineBuilder::WAREHOUSE => 'warehouse',
         OrderLineBuilder::TAX_RATE => null,
         OrderLineBuilder::TAX_CODE => null,
+        OrderPaymentsReader::VOUCHER_TREATMENT => null,
     ];
 
     private const DICTIONARIES = ['payment_type' => 'setup/dictionary/payment_types', 'shipping_method' => 'setup/dictionary/shipping_methods'];
@@ -68,6 +73,17 @@ final class MappingValueCheck
             }
 
             return MappingCheck::invalid('A tax_code value is a percent, or JSON {"rate": 10, "vat_src_code": "RED"}.', self::KEY . 'mapping_tax_code');
+        }
+
+        if ($domain === OrderPaymentsReader::VOUCHER_TREATMENT) {
+            return in_array($value, VoucherUse::DECISIONS, true) ? MappingCheck::valid()
+                : MappingCheck::invalid('A voucher_treatment value is one of ' . implode(', ', VoucherUse::DECISIONS) . '.', self::KEY . 'mapping_voucher_treatment',
+                    ['values' => implode(', ', VoucherUse::DECISIONS)]);
+        }
+
+        // Checked before Dolibarr is asked: a rate that is not one would silently place no card.
+        if ($domain === OrderLineBuilder::VOUCHER_USE && is_array($value) && isset($value['rate']) && !$rate($value['rate'])) {
+            return MappingCheck::invalid('The rate of a voucher_use value is a percent from 0 to 100, such as {"id": 12, "rate": 20}.', self::KEY . 'mapping_voucher_use_rate');
         }
 
         $type = (string) self::DOMAIN_LOOKUP[$domain];

@@ -53,6 +53,9 @@ return [
     'error_unmapped_tax_rate' => 'No tax rate is mapped for this country. Add the mapping and retry.',
     'error_unmapped_tax_code' => 'No tax rate is mapped for this shop tax code. Add the mapping and retry.',
     'error_unmapped_voucher_product' => 'No Dolibarr voucher product is mapped for this gift card SKU. Add the mapping and retry.',
+    'error_unmapped_voucher_use' => 'No Dolibarr product is mapped for the use of this kind of gift card. Add the voucher_use mapping (single_purpose or promotional) and retry.',
+    'error_voucher_treatment_unknown' => 'A gift card paid for this order, but how it is treated is not known, so nothing was exported. Ask the accountant, then save the decision as a voucher_treatment mapping of the payment: single_purpose, multi_purpose, promotional, customer_credit, or returned if the money went back onto the card. If your own minimisation policy hides the treatment, allow /treatment in it instead and retry.',
+    'error_voucher_use_unplaced' => 'The gift card payment does not fit the lines of this order: the error says why. For an order with several VAT rates, add the rate the card was sold at to the voucher_use mapping. If the money went back onto the card, save the voucher_treatment mapping of the payment as returned. Otherwise enter the order in Dolibarr by hand.',
     'error_unmapped_warehouse' => 'No Dolibarr warehouse is mapped for validating orders. Add the mapping and retry.',
     'error_currency_unsupported' => 'The order currency is not the Dolibarr main currency.',
     'error_order_total_mismatch' => 'The order total does not match its lines.',
@@ -80,6 +83,8 @@ return [
     'mapping_unknown_id' => 'Dolibarr has no :type with id :id. Find it with adolibarr.lookup (type :type).',
     'mapping_ref_found' => 'Enter the numeric Dolibarr id, not the ref or code: :type :id has the ref or code :ref.',
     'mapping_tax_rate' => 'A tax_rate value is a percent from 0 to 100, such as 20.',
+    'mapping_voucher_treatment' => 'A voucher_treatment value is one of :values.',
+    'mapping_voucher_use_rate' => 'The rate of a voucher_use value is a percent from 0 to 100, such as {"id": 12, "rate": 20}.',
     'mapping_tax_code' => 'A tax_code value is a percent, or JSON {"rate": 10, "vat_src_code": "RED"}.',
 
     'invoice_reviews' => 'Dolibarr invoices of exported orders',

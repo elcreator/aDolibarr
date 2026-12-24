@@ -69,7 +69,8 @@ aDolibarr does not compute taxes. It sends the rate and code the shop stored, or
 | Item without tax data | the order rate: `tax_rate` mapping of the delivery country (ISO2), then `*` |
 | Price adjustment | the rate and price basis of the items it adjusts. Items at several rates (or bases) get one adjustment line per rate (and VAT code and basis), the difference split by the items' line totals in each; gift cards and shipping do not count. Without items, the order rate and the order's `prices_include_tax`. |
 | Shipping | the shop's shipping tax rate, else the order rate |
-| Gift card (see below) | `0`, with the VAT code of its `voucher_product` mapping |
+| Gift card sold (see below) | `0`, with the VAT code of its `voucher_product` mapping |
+| Lines of a gift card used to pay | see [Gift cards used to pay](#gift-cards-used-to-pay); they are added after the checks below |
 
 The net price is the shop price divided by `1 + rate/100` when the price includes tax. A line can
 say whether its price includes tax; otherwise `tax.prices_include_tax` applies. With
@@ -90,10 +91,11 @@ are configured by SKU (below). A site can override any part by binding an
 `Elcreator\aDolibarr\Orders\OrderDetailsReader` in the container: every part it returns
 replaces the snapshot's, and the voucher line indexes it returns add to `voucher_skus`.
 
-## Gift cards (multi-purpose vouchers)
+## Gift cards sold
 
 A multi-purpose voucher (a gift card usable for any goods) is a means of payment. In the EU, VAT
-is due when it is redeemed, not when it is sold. Its sale is money the shop owes the holder, a
+is due when it is redeemed, not when it is sold
+([LB-VOUCHER-MPV](legal-basis.md#lb-voucher-mpv-multi-purpose-voucher)). Its sale is money the shop owes the holder, a
 liability, not revenue. aDolibarr does not decide which cards are multi-purpose vouchers.
 You configure it:
 
@@ -107,15 +109,72 @@ A voucher line goes to that product at 0 % VAT, at the price paid. If the shop c
 card (a line rate above 0 or a tax amount), the export stops with `ORDER_TAX_MISMATCH`. The
 accountant sets the product's accounting account (for example a customer advances or
 other liabilities account) in Dolibarr. Single-purpose vouchers (one kind of goods, VAT known at
-sale) are ordinary products: leave them out of `voucher_skus`.
+sale) are ordinary products, taxed when they are sold: leave them out of `voucher_skus`.
 
-Paying an order with a gift card is a payment of that order, not a discount. The gift card is an
-aFina internal payment source: its captures are `PaymentCaptured` events with `provider` set to
-the source id, no provider account and no connection, and the method code `giftcard`. Map that
-method code like any other payment method, a `payment_method` mapping `giftcard` to a Dolibarr
-payment type id (for example a "Gift card" entry you add to the payment types dictionary).
-Without it the export waits with `UNMAPPED_PAYMENT_METHOD`. The VAT on the goods is on their own
-lines, as usual.
+## Gift cards used to pay
+
+The gift card package (aVoucher) says with each payment how the card is treated, and aFina 0.1.85 or later carries
+it. aDolibarr reads it for every gift card payment of the order, also when another payment completes the order, and
+books it like this:
+
+| Treatment | In the Dolibarr order |
+| --- | --- |
+| `multi_purpose`, `customer_credit` | A payment. The goods keep their VAT; no line is added. |
+| `single_purpose` | A payment, and the part it paid is not taxed again ([LB-VOUCHER-SPV](legal-basis.md#lb-voucher-spv-single-purpose-voucher), unverified): one line takes that amount off at the rate of the goods, one puts it back at 0 %. The order total stays, its VAT falls. |
+| `promotional` | A discount, not a payment: a negative line at the rate of the goods, one per VAT rate, split by the gross at each rate. The total and the VAT fall ([LB-DISCOUNT-BASE](legal-basis.md#lb-discount-base-a-discount-lowers-the-taxable-amount), unverified). |
+| `unknown` | Nothing is exported: `VOUCHER_TREATMENT_UNKNOWN` (see below). |
+| none given (older aVoucher or aFina) | A payment, as before. |
+
+An order of 43.20 with 7.20 VAT at 20 %, of which a card paid 24.00:
+
+| Card | Lines added | Net | VAT | Total |
+| --- | --- | --- | --- | --- |
+| multi-purpose | none | 36.00 | 7.20 | 43.20 |
+| single-purpose | −20.00 at 20 %, +24.00 at 0 % | 40.00 | 3.20 | 43.20 |
+| promotional | −20.00 at 20 % | 16.00 | 3.20 | 19.20 |
+
+**Set up.** Ask your accountant which accounts to use, then save these mappings:
+
+- `payment_method` `giftcard`: a Dolibarr payment type id, for example a "Gift card" entry you add to the payment types
+  dictionary. Without it the export waits with `UNMAPPED_PAYMENT_METHOD`. When a promotional card completes the
+  order, the payment type is the one of the newest real payment whose method is known; an order paid by promotional cards
+  alone gets none. If aDolibarr has no event of any real payment (for example one from before the connection), the export
+  waits with `UNMAPPED_PAYMENT_METHOD` and the aFina payment id: save a `payment_method` mapping with that id as the key. A
+  `payment_method` `*` mapping, if you have one, is used instead of waiting.
+- `voucher_use` `single_purpose`: the Dolibarr service of both lines, `31` or
+  `{"id": 31, "vat_src_code": "SPV", "rate": 20}`. `vat_src_code` is the VAT code of the 0 % line. `rate` is the rate the
+  card was sold at: it is needed when the order has several VAT rates or codes. Sold card, both lines and
+  the gift card payment type balance when they use the same liability account. Lines at one rate with different VAT
+  codes cannot be told apart by `rate`; enter such an order by hand.
+- `voucher_use` `promotional`: the Dolibarr service of the discount.
+
+Without the `voucher_use` mapping an order that needs it waits with `UNMAPPED_VOUCHER_USE`. The line labels are
+`sales_order.single_purpose_label` and `sales_order.promotional_label`.
+
+These bookings are tested against a simulated Dolibarr only. That Dolibarr 20 stores, validates and invoices an order
+with these negative lines is not recorded yet, so check the first such order in your Dolibarr.
+
+**When a person decides.** aDolibarr never guesses a treatment. An export that waits is an ordinary failed delivery in
+aFina, shown like an unmapped product, and saving the named mapping redelivers it:
+
+- `VOUCHER_TREATMENT_UNKNOWN`: the card has no treatment yet, or aDolibarr has no event of the payment (for example one from
+  before the connection), or [your own minimisation policy](configuration.md#minimisation-policy) hides the treatment. Classifying the card in aVoucher later does not change
+  a payment already made. Save the accountant's decision as a `voucher_treatment` mapping: the key is the aFina payment id from the error, the value
+  `single_purpose`, `multi_purpose`, `promotional`, `customer_credit`, or `returned` when the money went back onto the card. It counts for
+  that one payment; a `*` mapping is ignored.
+- `VOUCHER_USE_UNPLACED`: the order has several VAT rates and the mapping has no `rate` or one that fits none of them; the
+  cards paid more than the lines they can pay (gift cards sold in the same order never count); or the payments exceed the
+  order. The error names the mappings whose saving redelivers it: `voucher_treatment` of the card payments concerned and,
+  for a single-purpose card in an order with VAT, `voucher_use`. aVoucher does not tell aFina about money that went back onto a card, so a card
+  in such an order may no longer count: decide it with `voucher_treatment`, for example `returned`.
+
+  One cause names no mapping and is permanent: the gift card payment is in another currency than the order (the error
+  names both). No `voucher_treatment` value, not even `returned`, changes that: enter the order in Dolibarr by hand and
+  ignore the delivery.
+
+**Not booked.** aDolibarr books nothing when a card expires or is voided: the liability of an expired card
+stays until a person releases it, in Dolibarr, and no income is booked by itself. A card used after the order was
+exported (possible with an empty `sales_order.paid_statuses`) changes nothing in Dolibarr.
 
 ## Paid orders only
 

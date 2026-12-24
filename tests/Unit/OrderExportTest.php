@@ -12,6 +12,7 @@ use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
+use Elcreator\aDolibarr\Orders\OrderPaymentsReader;
 use Elcreator\aDolibarr\Orders\OrderTotals;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Sync\CustomerSync;
@@ -41,6 +42,11 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Events\PaymentCaptured;
+use Elcreator\aFina\Finance\Internal\CaptureTreatment;
+use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
@@ -360,7 +366,7 @@ function adolibarrOrderStack(AdolibarrFakeDolibarr $dolibarr, array $config = []
 
     $products = new ProductIdentity($client, $references, $mappings, $shop, $scope);
     $details = new AdolibarrFakeDetails();
-    $builder = new OrderLineBuilder($products, $mappings, $scope, $settings, $details);
+    $builder = new OrderLineBuilder($products, $mappings, $scope, $settings, $details, new OrderPaymentsReader($mappings, $scope));
     $orders = $reconcile ? adolibarrReconciliation(new OrderAccess($scope, $settings, static fn () => $client, static fn () => $shop)) : null;
     $exporter = new OrderExporter($client, $shop, new CustomerSync($client, $references, $runner, $scope, 'test-hmac-key'), $builder, $references, $runner, $scope, $settings, $orders);
 
@@ -1038,7 +1044,7 @@ it('has an operator message for every export failure code', function () {
     $lang = require adolibarrPath('lang/en/global.php');
 
     foreach (['UNMAPPED_PAYMENT_METHOD', 'UNMAPPED_SHIPPING_METHOD', 'UNMAPPED_SHIPPING_PRODUCT', 'UNMAPPED_TAX_RATE', 'UNMAPPED_WAREHOUSE',
-        'UNMAPPED_TAX_CODE', 'UNMAPPED_VOUCHER_PRODUCT', 'ORDER_TAX_MISMATCH',
+        'UNMAPPED_TAX_CODE', 'UNMAPPED_VOUCHER_PRODUCT', 'UNMAPPED_VOUCHER_USE', 'VOUCHER_TREATMENT_UNKNOWN', 'VOUCHER_USE_UNPLACED', 'ORDER_TAX_MISMATCH',
         'CURRENCY_UNSUPPORTED', 'ORDER_TOTAL_MISMATCH', 'ORDER_STATE_CONFLICT', 'AWAITING_PAYMENT_RECORD', 'IDEMPOTENCY_MISMATCH', 'MINIMISATION_POLICY_MISSING', 'NOT_MODIFIED', 'NOT_FOUND', 'INVALID_RESPONSE'] as $code) {
         expect($lang)->toHaveKey(str_replace('aDolibarr::global.', '', (new SyncFailure($code, 'x'))->messageKey()));
     }
@@ -2303,3 +2309,439 @@ it('has an operator message for every park and new failure code', function () {
         expect($lang)->toHaveKey('error_' . strtolower($code));
     }
 });
+
+// ---------------------------------------------------------------- ACC-19b: gift cards by treatment
+
+/** An aFina before 0.1.85 cannot carry a treatment. */
+function adolibarrNoTreatments(): bool
+{
+    return !class_exists(CaptureTreatment::class);
+}
+
+/**
+ * Order 1001 (43.20 with 7.20 VAT at 20 %) with aFina's own payment tables, and a Dolibarr that reads back the lines it
+ * was sent. `card()` pays with a gift card, `bank()` through a gateway, `run()` delivers.
+ *
+ * @param array<string, mixed>|null $policy an operator's minimisation policy for the consumer
+ */
+function adolibarrVoucherStack(array $config = [], ?array $policy = null): object
+{
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $stack = adolibarrOrderStack($dolibarr, $config);
+    $stack->dolibarr = $dolibarr;
+    $stack->sent = null;
+    $dolibarr->intercept = static function (string $route, Request $r) use ($stack): mixed {
+        if ($route === 'POST orders') {
+            $stack->sent = $r->data();
+        }
+
+        if ($route !== 'GET orders/2' || $stack->sent === null) {
+            return null;
+        }
+
+        $lines = array_map(static fn (array $line) => array_map('strval', $line) + ['remise_percent' => '0', 'info_bits' => '0', 'vat_src_code' => '',
+            'total_ht' => (string) round($line['qty'] * $line['subprice'], 2)], $stack->sent['lines']);
+
+        return Factory::response(json_encode(['lines' => $lines, 'socid' => $stack->sent['socid'], 'ref_ext' => $stack->sent['ref_ext'], 'statut' => $stack->dolibarr->validated ? '1' : '0']
+            + adolibarrFixture('order-export-readback')['body']), 200, ['Content-Type' => 'application/json']);
+    };
+
+    foreach ([['payment_method', 'giftcard', 8], ['voucher_use', 'single_purpose', ['id' => 31, 'vat_src_code' => 'SPV']], ['voucher_use', 'promotional', 32]] as [$domain, $key, $value]) {
+        $stack->mappings->put(new MappingChange($domain, $key, $value, ADOLIBARR_OCONN, 'live'));
+    }
+
+    $registry = new SubscriptionRegistry();
+    $config = new Repository(['cms' => ['settings' => ['aFina' => ['minimisation' => ['recipients' => $policy === null ? [] : [$stack->subscriber->id() => $policy]]]]]]);
+    $stack->subscriber->register($registry, $config);
+    $stack->subscriber->requeueOnMapping($stack->mappings, new DeliveryOperations());
+    $minimiser = Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation'));
+    Illuminate\Container\Container::getInstance()->instance(Minimiser::class, $minimiser);
+    $worker = adolibarrDeliveryWorker($registry, $minimiser, 1);
+    $providers = new ProviderRegistry();
+    $providers->registerInternalSource('giftcard');
+    $publisher = new OutboxPublisher($registry, 'eu');
+
+    $stack->run = static fn () => $worker->run();
+    $stack->error = static fn (): string => (string) DB::table('afina_deliveries')->where('status', DeliveryStatus::DEAD)->value('last_error');
+    $stack->card = static function (string $amount, ?string $treatment, string $kind = 'final', string $orderType = 'order') use ($providers, $publisher): string {
+        $role = ['promotional' => 'discount', 'unknown' => 'review'][$treatment] ?? 'payment';
+        $reference = IntegrationEvent::newId();
+
+        return DB::transaction(static fn () => (new InternalPayments($providers, $publisher))->capture(new InternalCapture(...[
+            'source' => 'giftcard', 'reference' => $reference, 'money' => adolibarrMoney($amount), 'environment' => 'live', 'ledgerKind' => $kind,
+            'commerceSource' => 'scommerce', 'orderLocalId' => '1001', 'methodCode' => 'giftcard', 'orderLocalType' => $orderType,
+            ...($treatment === null ? [] : ['treatment' => new CaptureTreatment($role, $treatment, 'movement-' . $treatment)]),
+        ])))->paymentId;
+    };
+    $stack->bank = static function (int $minor) use ($publisher): void {
+        $event = adolibarrCapture('final', 'live', '1001', 'card', false, $minor);
+        DB::table('afina_payments')->insert(['uuid' => $event->source_entity_id, 'connection_id' => $event->connection_id, 'provider' => 'mock', 'account_key' => 'acct_demo',
+            'environment' => 'live', 'collection_owner' => 'external', 'commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => '1001', 'context' => '{}',
+            'amount_minor' => $minor, 'currency' => 'EUR', 'ledger_kind' => 'final', 'method_code' => 'card', 'status' => 'captured', 'captured_minor' => $minor,
+            'remote_payment_id' => 'pi_demo', 'create_operation_key' => 'demo-create', 'created_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+        $publisher->publish($event);
+    };
+
+    return $stack;
+}
+
+/** Pays the first part with a card while the order is not fully paid yet, then the rest through a gateway. */
+function adolibarrPayWithCard(object $stack, string $amount, ?string $treatment, int $rest): string
+{
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], $order->lines, $order->total->toDecimalString(), 1, 2);
+    $id = ($stack->card)($amount, $treatment);
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)($rest);
+
+    return $id;
+}
+
+/** @return array{net: float, tax: float, total: float} what Dolibarr computes from the lines */
+function adolibarrSums(array $lines): array
+{
+    $net = array_sum(array_map(static fn (array $l) => round($l['qty'] * $l['subprice'], 2), $lines));
+    $tax = array_sum(array_map(static fn (array $l) => round(round($l['qty'] * $l['subprice'], 2) * $l['tva_tx'] / 100, 2), $lines));
+
+    return ['net' => round($net, 2), 'tax' => round($tax, 2), 'total' => round($net + $tax, 2)];
+}
+
+/** @return list<array{int, float, float, string}> product, net price, VAT rate and VAT code of the lines a card's use added */
+function adolibarrUseLines(array $lines): array
+{
+    return array_values(array_map(static fn (array $l) => [$l['fk_product'], (float) $l['subprice'], (float) $l['tva_tx'], $l['vat_src_code'] ?? ''],
+        array_filter($lines, static fn (array $l) => preg_match('/^evo:line:(promotional|single_purpose):/', $l['ref_ext']) === 1)));
+}
+
+it('books the use of a gift card by its treatment, although another payment completes the order', function (?string $treatment, array $added, array $sums) {
+    $stack = adolibarrVoucherStack();
+    adolibarrPayWithCard($stack, '24.00', $treatment, 1920);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->dolibarr->creates)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe($added)
+        ->and(adolibarrSums($stack->sent['lines']))->toBe($sums)
+        ->and($stack->sent['mode_reglement_id'])->toBe(6)
+        ->and(json_decode(adolibarrOrderBinding()->metadata, true)['state'])->toBe('validated');
+})->with([
+    'none given: a plain payment' => [null, [], ['net' => 36.0, 'tax' => 7.2, 'total' => 43.2]],
+    'multi-purpose: taxed now' => ['multi_purpose', [], ['net' => 36.0, 'tax' => 7.2, 'total' => 43.2]],
+    'customer credit: a plain payment' => ['customer_credit', [], ['net' => 36.0, 'tax' => 7.2, 'total' => 43.2]],
+    // 24.00 of the 43.20 was taxed when the card was sold: its 4.00 VAT is not charged again.
+    'single-purpose: not taxed again' => ['single_purpose', [[31, -20.0, 20.0, ''], [31, 24.0, 0.0, 'SPV']], ['net' => 40.0, 'tax' => 3.2, 'total' => 43.2]],
+    'promotional: a discount' => ['promotional', [[32, -20.0, 20.0, '']], ['net' => 16.0, 'tax' => 3.2, 'total' => 19.2]],
+])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('sends the recorded order body unchanged for cards that are plain payments', function (?string $treatment) {
+    $stack = adolibarrVoucherStack();
+    adolibarrPayWithCard($stack, '24.00', $treatment, 1920);
+    ($stack->run)();
+
+    expect($stack->sent)->toEqual(adolibarrExpectedCreate());
+})->with([null, 'multi_purpose'])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('keeps the export waiting on a card of unknown treatment until a person decides about that payment', function () {
+    $stack = adolibarrVoucherStack();
+    $payment = adolibarrPayWithCard($stack, '24.00', 'unknown', 1920);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('VOUCHER_TREATMENT_UNKNOWN')->toContain("[voucher_treatment:{$payment}]")->toContain('movement-unknown')
+        ->and($stack->dolibarr->creates)->toBe(0);
+
+    // A wildcard decides about nothing.
+    $stack->mappings->put(new MappingChange('voucher_treatment', '*', 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+    expect(($stack->run)()->dead)->toBe(1)->and($stack->dolibarr->creates)->toBe(0);
+
+    $stack->mappings->put(new MappingChange('voucher_treatment', $payment, 'promotional', ADOLIBARR_OCONN, 'live'));
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -20.0, 20.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('waits when an operator policy hides the treatment, and exports a card without one as before', function (?string $treatment, bool $waits) {
+    $old = ['mode' => 'allowlist', 'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment']];
+    $stack = adolibarrVoucherStack([], $old);
+    adolibarrPayWithCard($stack, '24.00', $treatment, 1920);
+    ($stack->run)();
+
+    expect($stack->dolibarr->creates)->toBe($waits ? 0 : 1)
+        ->and(str_contains(($stack->error)(), 'VOUCHER_TREATMENT_UNKNOWN'))->toBe($waits);
+})->with([['single_purpose', true], [null, false]])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('waits when it has no event of a card payment, such as one from before the connection', function () {
+    $stack = adolibarrVoucherStack();
+    $payment = adolibarrPayWithCard($stack, '24.00', 'promotional', 1920);
+    DB::table('afina_deliveries')->whereIn('event_id', DB::table('afina_events')->where('source_entity_id', $payment)->pluck('event_id'))->delete();
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('has no readable event')->toContain("[voucher_treatment:{$payment}]")
+        ->and($stack->dolibarr->creates)->toBe(0);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('waits for the voucher_use product and exports once it is mapped', function () {
+    $stack = adolibarrVoucherStack();
+    $found = $stack->mappings->getExact(new MappingQuery('voucher_use', 'promotional', ADOLIBARR_OCONN, 'live'));
+    $stack->mappings->put(new MappingChange('voucher_use', 'promotional', 0, ADOLIBARR_OCONN, 'live', expectedRevision: $found->revision));
+    adolibarrPayWithCard($stack, '24.00', 'promotional', 1920);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('UNMAPPED_VOUCHER_USE')->toContain('[voucher_use:promotional]');
+
+    $stack->mappings->put(new MappingChange('voucher_use', 'promotional', 32, ADOLIBARR_OCONN, 'live', expectedRevision: $found->revision + 1));
+    expect(($stack->run)()->succeeded)->toBe(1);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('never gives a promotional card as the payment type', function (bool $bankFirst, ?int $type, array $sums) {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+
+    if ($bankFirst) {
+        $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+        ($stack->bank)(1920);
+        ($stack->run)();
+        $stack->shop->orders['1001'] = $order;
+    }
+
+    ($stack->card)($bankFirst ? '24.00' : '43.20', 'promotional');
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->sent['mode_reglement_id'] ?? null)->toBe($type)
+        ->and($stack->sent['note_private'])->not->toContain('giftcard')
+        ->and(adolibarrSums($stack->sent['lines']))->toBe($sums);
+})->with([
+    'the rest paid by card before' => [true, 6, ['net' => 16.0, 'tax' => 3.2, 'total' => 19.2]],
+    'nothing else paid' => [false, null, ['net' => 0.0, 'tax' => 0.0, 'total' => 0.0]],
+])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('waits when a promotional card completes an order whose real payment has no event here', function () {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->bank)(1920);
+    $payment = DB::table('afina_payments')->value('uuid');
+    DB::table('afina_deliveries')->delete();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->card)('24.00', 'promotional');
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('UNMAPPED_PAYMENT_METHOD')->toContain("[payment_method:{$payment}]")
+        ->and($stack->dolibarr->creates)->toBe(0);
+
+    $stack->mappings->put(new MappingChange('payment_method', $payment, 6, ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->sent['mode_reglement_id'])->toBe(6)
+        ->and($stack->sent['note_private'])->not->toContain($payment)->not->toContain('giftcard')
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -20.0, 20.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('places a single-purpose card in an order with several VAT rates only by the rate it was sold at', function () {
+    $stack = adolibarrVoucherStack();
+    // 30.00 and shipping 4.80 at 20 %, 8.40 at 10 %.
+    $stack->details->details = new OrderDetails(lineTaxes: [1 => new LineTax(rate: 10.0)]);
+    $payment = adolibarrPayWithCard($stack, '24.00', 'single_purpose', 1920);
+
+    // The rate mapping comes first: adolibarr.status shows the first one.
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("[voucher_use:single_purpose] [voucher_treatment:{$payment}]")
+        ->and($stack->dolibarr->creates)->toBe(0);
+
+    $revision = $stack->mappings->getExact(new MappingQuery('voucher_use', 'single_purpose', ADOLIBARR_OCONN, 'live'))->revision;
+    $stack->mappings->put(new MappingChange('voucher_use', 'single_purpose', ['id' => 31, 'rate' => 20], ADOLIBARR_OCONN, 'live', expectedRevision: $revision));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[31, -20.0, 20.0, ''], [31, 24.0, 0.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('splits a promotional card by the gross at each rate and never discounts a gift card sold in the order', function () {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $stack->shop->orders['1001'] = adolibarrOrder([], [...adolibarrOrder()->lines, adolibarrGiftLine()], '68.20');
+    $stack->details->details = new OrderDetails(lineTaxes: [1 => new LineTax(rate: 10.0)]);
+    adolibarrPayWithCard($stack, '21.60', 'promotional', 4660);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        // Half of 34.80 at 20 % and of 8.40 at 10 %.
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -14.5, 20.0, ''], [32, -3.81818, 10.0, '']])
+        ->and(adolibarrSums($stack->sent['lines'])['total'])->toBe(46.6);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+/** Four lines of 12.00, each at its own rate, and no shipping: an amount of 0.02 splits into quarters of a cent. */
+function adolibarrFourRates(object $stack, string $total): OrderSnapshot
+{
+    $stack->details->details = new OrderDetails(lineTaxes: [new LineTax(20.0), new LineTax(10.0), new LineTax(5.0), new LineTax(0.0)]);
+    $lines = array_map(static fn (int $i) => new OrderLine("60{$i}:0", 600 + $i, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '1',
+        adolibarrMoney('12.00'), adolibarrMoney('12.00'), true, true), range(0, 3));
+
+    return adolibarrOrder(['required' => false], $lines, $total);
+}
+
+it('never turns a share of a small promotional discount into a charge', function () {
+    $stack = adolibarrVoucherStack();
+    $stack->shop->orders['1001'] = adolibarrFourRates($stack, '48.00');
+    adolibarrPayWithCard($stack, '0.02', 'promotional', 4798);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        // One cent off at 10 % and one at 5 %.
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -0.00909, 10.0, ''], [32, -0.00952, 5.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('never gives a share of a small price adjustment the other sign', function (string $total, array $prices) {
+    $stack = adolibarrOrderStack(new AdolibarrFakeDolibarr(), ['sales_order' => ['total_tolerance' => '0']]);
+    $stack->mappings->put(new MappingChange(ProductIdentity::DOMAIN, 'ADJUSTMENT', 9, ADOLIBARR_OCONN, 'live'));
+    $lines = $stack->builder->build(adolibarrFourRates($stack, $total), 4, 'card')->lines;
+    $adjustments = array_filter($lines, static fn (array $l) => str_starts_with($l['ref_ext'], 'evo:line:adjustment:'));
+
+    expect(array_column($adjustments, 'subprice', 'ref_ext'))->toBe($prices);
+})->with([
+    'below the lines' => ['47.98', ['evo:line:adjustment:2' => -0.00909, 'evo:line:adjustment:3' => -0.00952]],
+    'above the lines' => ['48.02', ['evo:line:adjustment:2' => 0.00909, 'evo:line:adjustment:3' => 0.00952]],
+]);
+
+it('names the card payment when it paid more than the lines it can pay, so a decision about it redelivers', function (string $treatment) {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $stack->shop->orders['1001'] = adolibarrOrder([], [...adolibarrOrder()->lines, adolibarrGiftLine()], '68.20');
+    // 50.00 of the 68.20, but only 43.20 is not a gift card sold here.
+    $payment = adolibarrPayWithCard($stack, '50.00', $treatment, 1820);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("[voucher_treatment:{$payment}]")
+        ->and($stack->dolibarr->creates)->toBe(0);
+
+    $stack->mappings->put(new MappingChange('voucher_treatment', $payment, 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([]);
+})->with(['promotional', 'single_purpose'])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('also names the discount that leaves a single-purpose card too little to pay', function () {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $order = adolibarrOrder([], [...adolibarrOrder()->lines, adolibarrGiftLine()], '68.20');
+    $stack->shop->orders['1001'] = adolibarrOrder([], $order->lines, '68.20', 1, 2);
+    $discount = ($stack->card)('13.20', 'promotional');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    $payment = adolibarrPayWithCard($stack, '36.00', 'single_purpose', 1900);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain("[voucher_treatment:{$discount}]")->toContain("[voucher_treatment:{$payment}]");
+
+    $stack->mappings->put(new MappingChange('voucher_treatment', $discount, 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[31, -30.0, 20.0, ''], [31, 36.0, 0.0, 'SPV']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('takes a discount off before a single-purpose card pays, and refuses cards that paid more than their lines', function (string $single, ?array $added) {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->card)('13.20', 'promotional');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->card)($single, 'single_purpose');
+    ($stack->run)();
+
+    expect($added === null ? ($stack->error)() : adolibarrUseLines($stack->sent['lines']))->{$added === null ? 'toContain' : 'toBe'}($added ?? 'VOUCHER_USE_UNPLACED');
+})->with([
+    'all of the rest' => ['30.00', [[32, -11.0, 20.0, ''], [31, -25.0, 20.0, ''], [31, 30.0, 0.0, 'SPV']]],
+    'more than the rest' => ['36.00', null],
+])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('waits when the order was paid more than once over, so the card may have its money back, and takes the word of a person', function (string $decision, array $added) {
+    $stack = adolibarrVoucherStack();
+    $payment = adolibarrPayWithCard($stack, '24.00', 'promotional', 4320);
+
+    expect(($stack->run)()->dead)->toBe(1)
+        ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("[voucher_treatment:{$payment}]");
+
+    $stack->mappings->put(new MappingChange('voucher_treatment', $payment, $decision, ADOLIBARR_OCONN, 'live'));
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe($added);
+})->with([['returned', []], ['promotional', [[32, -20.0, 20.0, '']]]])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('ignores a card payment that aFina knows was refunded', function () {
+    $stack = adolibarrVoucherStack();
+    $payment = adolibarrPayWithCard($stack, '24.00', 'promotional', 4320);
+    DB::table('afina_payments')->where('uuid', $payment)->update(['refunded_minor' => 2400]);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->sent)->toEqual(adolibarrExpectedCreate());
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('ignores a card that paid a record of another type with the same id', function () {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->card)('24.00', 'promotional', orderType: 'subscription');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)(4320);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and($stack->sent)->toEqual(adolibarrExpectedCreate());
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('finds a card payment behind more failed attempts than one page of payments holds', function () {
+    $stack = adolibarrVoucherStack();
+    $order = $stack->shop->orders['1001'];
+    $stack->shop->orders['1001'] = adolibarrOrder([], [], null, 1, 2);
+    ($stack->card)('24.00', 'promotional');
+    ($stack->run)();
+    $failed = array_map(static fn (int $i) => ['uuid' => IntegrationEvent::newId(), 'connection_id' => 'demo', 'provider' => 'mock', 'account_key' => 'acct_demo',
+        'environment' => 'live', 'collection_owner' => 'external', 'commerce_source' => 'scommerce', 'order_local_type' => 'order', 'order_local_id' => '1001', 'context' => '{}',
+        'amount_minor' => 1920, 'currency' => 'EUR', 'ledger_kind' => 'final', 'method_code' => 'card', 'status' => 'failed', 'create_operation_key' => "failed-{$i}",
+        'created_at' => Carbon::now(), 'updated_at' => Carbon::now()], range(1, PaymentQueries::MAX_LIMIT));
+
+    foreach (array_chunk($failed, 40) as $rows) {
+        DB::table('afina_payments')->insert($rows);
+    }
+
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)(1920);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([[32, -20.0, 20.0, '']]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('leaves an order without VAT as it is when a single-purpose card paid it', function () {
+    $stack = adolibarrVoucherStack(['tax' => ['mode' => 'none']]);
+    adolibarrPayWithCard($stack, '24.00', 'single_purpose', 1920);
+
+    expect(($stack->run)()->succeeded)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([]);
+})->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');
+
+it('checks that a single-purpose card fits the goods of an order without VAT, not the gift cards sold in it', function (string $amount, int $rest, bool $fits) {
+    $stack = adolibarrVoucherStack(['sales_order' => ['voucher_skus' => ['GIFT-*']]]);
+    $stack->mappings->put(new MappingChange('voucher_product', '*', 12, ADOLIBARR_OCONN, 'live'));
+    $goods = new OrderLine('501:0', 501, 0, 'DEMO-SKU-1', 'DEMO-SKU-1', 'Demo mug', '1', adolibarrMoney('10.00'), adolibarrMoney('10.00'), true, true);
+    $order = adolibarrOrder(['cost' => '0'], [$goods, adolibarrGiftLine('GIFT-100', '100.00')], '110.00');
+    $stack->details->details = new OrderDetails(lineTaxes: [0 => new LineTax(rate: 0.0)]);
+    $stack->shop->orders['1001'] = adolibarrOrder(['cost' => '0'], [$goods, adolibarrGiftLine('GIFT-100', '100.00')], '110.00', 1, 2);
+    $payment = ($stack->card)($amount, 'single_purpose');
+    ($stack->run)();
+    $stack->shop->orders['1001'] = $order;
+    ($stack->bank)($rest);
+    $result = ($stack->run)();
+
+    if (!$fits) {
+        expect($result->dead)->toBe(1)
+            ->and(($stack->error)())->toContain('VOUCHER_USE_UNPLACED')->toContain("paid {$amount} of order 1001, more than the lines they can pay (10.00)")
+            ->toContain("[voucher_treatment:{$payment}]")
+            ->and($stack->dolibarr->creates)->toBe(0);
+
+        $stack->mappings->put(new MappingChange('voucher_treatment', $payment, 'multi_purpose', ADOLIBARR_OCONN, 'live'));
+        $result = ($stack->run)();
+    }
+
+    expect($result->succeeded)->toBe(1)
+        ->and($stack->dolibarr->creates)->toBe(1)
+        ->and(adolibarrUseLines($stack->sent['lines']))->toBe([]);
+})->with([
+    'all of the goods' => ['10.00', 10000, true],
+    'more than the goods' => ['50.00', 6000, false],
+])->skip(fn () => adolibarrNoTreatments(), 'aFina 0.1.85 carries the treatment');

@@ -82,6 +82,21 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
      `afina.delivery.list` `{"order": "1001"}` shows why.
 2. **A missing mapping** (`UNMAPPED_*`, `mapping` set): `adolibarr.unmapped` lists
    every key the export waits for, with sample orders and the `lookup` type.
+   - `VOUCHER_TREATMENT_UNKNOWN`: how a gift card payment is treated is not known.
+     Ask the owner or accountant, then save `voucher_treatment` with the aFina
+     payment id from the error as the key (step 4; no lookup). If the `remedy` points
+     to the owner's minimisation policy hiding the treatment, they allow `/treatment`
+     in it instead, then step 5.
+   - `VOUCHER_USE_UNPLACED` with a `mapping`: a gift card payment does not fit the
+     order lines. `mapping` shows only the first key the error names;
+     `adolibarr.unmapped` lists them all. Depending on the cause, save the `rate`
+     the card was sold at in `voucher_use` `single_purpose` (`json=true`; it exists
+     already, so with `expected_revision`), or the decision about the payment in
+     `voucher_treatment`, for example `returned` when the money went back onto the
+     card. If neither is true, the owner enters the order in Dolibarr by hand.
+   - `VOUCHER_USE_UNPLACED` without a `mapping`: the gift card payment is in another
+     currency than the order. No mapping or retry helps: the owner enters the order
+     in Dolibarr by hand and ignores the delivery in aFina.
 3. **Find the Dolibarr value: `adolibarr.lookup`** with that type and part of the
    SKU, code or name. At most 10 results, each `id`, `ref`, `label`. Show them to the
    owner and let them choose; never guess between similar products.
@@ -103,7 +118,9 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
 |---|---|---|
 | `product_sku` | shop SKU | Dolibarr product id (`lookup` `product`) |
 | `voucher_product` | gift card SKU or `*` | Dolibarr service id, or `{"id": 12, "vat_src_code": "MPV"}` with `json=true` |
-| `payment_method` | method code (`card`, `giftcard`, ...) | Dolibarr payment type id (`lookup` `payment_type`) |
+| `voucher_use` | `single_purpose` or `promotional` | Dolibarr service id of the lines a used card adds, or `{"id": 31, "vat_src_code": "SPV", "rate": 20}` with `json=true` |
+| `voucher_treatment` | aFina payment id from the error | `single_purpose`, `multi_purpose`, `promotional`, `customer_credit` or `returned`; only as the owner or accountant decided, never your guess |
+| `payment_method` | method code (`card`, `giftcard`, ...), or the aFina payment id when the error names one | Dolibarr payment type id (`lookup` `payment_type`) |
 | `shipping_method` | shop delivery method | Dolibarr shipping method id (`lookup` `shipping_method`) |
 | `warehouse` | `default` | Dolibarr warehouse id (`lookup` `warehouse`) |
 | `tax_rate` | country ISO2 or `*` | percent, such as `20` |

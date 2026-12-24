@@ -44,13 +44,14 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
 
     /**
      * Minimisation policy for this consumer (K10): of a capture only the order link, the ledger
-     * kind (export trigger), the method code (payment method mapping) and the environment; of an
-     * order event its source, id and statuses. Amounts, provider references, the execution context
+     * kind (export trigger), the method code (payment method mapping), how a gift card is treated and
+     * the environment; of an order event its source, id and statuses. Amounts, provider references, the execution context
      * and the order's contact and lines stay out.
      */
     public const MINIMISATION = [
         'mode' => 'allowlist',
         'allow' => ['/allocations/*/commerce_source', '/allocations/*/order_local_id', '/ledger_kind', '/method_code', '/environment',
+            '/treatment/role', '/treatment/voucher_treatment', '/treatment/movement_ref',
             '/source', '/local_id', '/status', '/payment_status'],
         'mask' => [],
     ];
@@ -69,7 +70,7 @@ final class ADolibarrSubscriber implements EventSubscriberInterface
 
     /** Mapping domains whose failure items a saved mapping can unblock. */
     public const MAPPING_DOMAINS = ['product_sku', OrderLineBuilder::PAYMENT_METHOD, OrderLineBuilder::SHIPPING_METHOD, OrderLineBuilder::TAX_RATE,
-        OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::WAREHOUSE];
+        OrderLineBuilder::TAX_CODE, OrderLineBuilder::VOUCHER_PRODUCT, OrderLineBuilder::VOUCHER_USE, OrderPaymentsReader::VOUCHER_TREATMENT, OrderLineBuilder::WAREHOUSE];
 
     /** Why cancellation is off although configured, shown by adolibarr.status. */
     public const CANCEL_OFF_POLICY = 'cancellation off: minimisation policy lacks status fields';
