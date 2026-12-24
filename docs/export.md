@@ -410,10 +410,11 @@ only an action closes them, and the actor, the action and the reason are kept wi
 | `INVOICE_UNLINKED_MONEY` | Dolibarr unlinked an invoice from the order that may carry money (a payment, a credit note, paid or abandoned, or not fully read). It opens only when aFina's money ledger cannot be told of the unlink: before aFina 0.1.86 or its migration, or for an old export whose shop order cannot be read. The ledger then keeps what it already counted for the order on that invoice. | *I checked the money* once the accountant checked those payments, credits and write-offs in aFina and corrected what is not the order's money. The invoice ids are in the review's details. While it is open, it stands in for the order's other reviews. |
 | `INVOICE_BINDING_CONFLICT` | From aFina 0.1.86: aFina's references keep an invoice of the order under another invoice id, and aFina never replaces it by itself. The invoice is not bound, so its money does not count for the order. The details list the invoice (`invoice_ids`) and the id that has its place (`bound_ids`). | *Read Dolibarr again* after the binding was corrected in aFina. |
 
-A money review closes by a person's answer, or when a reading shows every unlinked invoice that may carry money linked
-to the order again. From aFina 0.1.86 the next reading of the order also hands one that is still open over to the ledger,
-once, and closes it: the order's trace keeps `handed_over` and a note with the invoice ids. One a person answered before
-is not asked about again. Any other review closes only when a fresh reading shows the cause gone. When it is still there, the
+A money review is about the unlinked invoices that may carry money and that nobody checked yet: the ids in its details.
+It closes by a person's answer, or when a reading shows all of them linked to the order again. From aFina 0.1.86 the
+next reading of the order also hands one that is still open over to the ledger, once, and closes it: the order's trace
+keeps `handed_over` and a note with those invoice ids. An invoice whose money a person checked before is not asked about
+or handed over again, unless it is linked and unlinked anew, or its binding is found still in place. Any other review closes only when a fresh reading shows the cause gone. When it is still there, the
 action says so and the review stays open. A review keeps the environment it was opened in: once its connection works in
 another one, its actions are refused, since the order of the same id there is another order.
 

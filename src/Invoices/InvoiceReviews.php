@@ -11,6 +11,7 @@ use Elcreator\aFina\Review\ReviewActionInput;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem;
 use Illuminate\Contracts\Translation\Translator;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The invoice reviews of aDolibarr in aFina's Reviews tab. Only an action closes one: *Read Dolibarr again* after the
@@ -93,9 +94,12 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         $money = $trace->review_code === InvoiceTracer::REVIEW_UNLINKED_MONEY;
 
         if ($action === self::MONEY_CHECKED && $money) {
-            $this->store->saveTrace((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, ['review_code' => null,
-                'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null, 'decided_by' => $actor, 'decided_action' => self::MONEY_CHECKED,
-                'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]);
+            DB::transaction(function () use ($trace, $actor, $reason) {
+                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id);
+                $this->store->saveTrace((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, ['review_code' => null,
+                    'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null, 'decided_by' => $actor, 'decided_action' => self::MONEY_CHECKED,
+                    'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]);
+            });
 
             try {
                 // What Dolibarr says now may open another review; this one is closed either way.
@@ -155,10 +159,10 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             $trace->review_code === InvoiceTracer::REVIEW_CONFLICT => 'invoice_review_conflict',
             default => 'invoice_review_other_issuer',
         };
-        // The unlinked invoices that may carry money: the ones the person checks in aFina's external money reviews.
+        // The unlinked invoices that still wait: the ones the person checks in aFina's external money reviews.
         $unlinked = !$money ? [] : array_values(array_map(static fn (object $row) => (string) $row->invoice_id, array_filter(
             $this->store->links((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id),
-            static fn (object $row) => $row->link === 'unlinked' && InvoiceTracer::mayHoldMoney($row))));
+            InvoiceTracer::awaitsMoneyCheck(...))));
 
         if ($missing) {
             $actions[] = new ReviewAction(self::LINK, 'aDolibarr::global.invoice_review_link', inputs: [

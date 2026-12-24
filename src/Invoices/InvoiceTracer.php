@@ -267,7 +267,7 @@ final class InvoiceTracer
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
         $all = $this->store->links($connection, $environment, $orderId);
         // Once every unlinked invoice that may carry money is linked again, the money counted for the order is its own again.
-        $moneyLeft = array_filter($all, static fn (object $row) => $row->link === 'unlinked' && self::mayHoldMoney($row)) !== [];
+        $moneyLeft = array_filter($all, self::awaitsMoneyCheck(...)) !== [];
         $rows = array_filter($all, fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
             && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
         $invoices = count($rows);
@@ -323,26 +323,38 @@ final class InvoiceTracer
             $trace = $this->store->trace($connection, $environment, $orderId);
             $open = $trace?->review_code === self::REVIEW_UNLINKED_MONEY;
             $ended = array_filter($rows, fn (object $row) => in_array((string) $row->invoice_id, $marked, true)
-                || ($this->unlinkedMoney !== null && $this->stillBound($orderId, (string) $row->invoice_id, $trace)));
-            $held = array_filter($rows, self::mayHoldMoney(...));
+                || ($this->unlinkedMoney !== null && $this->stillBound($orderId, $row)));
+            // The open review is about these only: the others a person checked, or the ledger was told of them.
+            $waiting = array_filter($rows, self::awaitsMoneyCheck(...));
+            $ids = static fn (array $of): array => array_values(array_map(static fn (object $row) => (string) $row->invoice_id, $of));
 
             if ($order !== null) {
+                $told = $ended + ($open ? $waiting : []);
+
                 // Before the detach: aFina locks the order's money first and then the reference.
-                foreach ($ended + ($open ? $held : []) as $row) {
+                foreach ($told as $row) {
                     $this->unlinkedMoney->unbound($this->scope, $order, (string) $row->invoice_id);
                 }
 
-                if ($open && $held !== []) {
+                $this->store->settleMoney($connection, $environment, $orderId, $ids($told));
+
+                if ($open && $waiting !== []) {
                     $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => null, 'review_revision' => (int) $trace->review_revision + 1,
                         'review_opened_at' => null, 'decided_by' => self::SYSTEM, 'decided_action' => self::HANDED_OVER, 'decided_at' => Carbon::now(),
                         'decided_reason' => 'aFina looks at the money of the unlinked invoices itself now; what needs a person is in its external money reviews. Invoices: '
-                            . implode(', ', array_map(static fn (object $row) => (string) $row->invoice_id, $held))]);
+                            . implode(', ', $ids($waiting))]);
                 }
-            } elseif ($open) {
-                $previous = $trace;
-            } elseif (array_intersect_key($held, $ended) !== []) {
-                $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
-                    'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
+            } else {
+                // One found still bound waits again, checked before or not: its money may have been counted anew.
+                $asked = array_intersect_key(array_filter($rows, self::mayHoldMoney(...)), $ended);
+                $this->store->settleMoney($connection, $environment, $orderId, $ids($asked), false);
+
+                if ($open) {
+                    $previous = $trace;
+                } elseif ($asked !== []) {
+                    $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
+                        'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
+                }
             }
 
             if (!$this->detaches) {
@@ -365,13 +377,13 @@ final class InvoiceTracer
 
     /**
      * Whether an invoice unlinked before is still bound: a detach that did not apply, after which the ledger may have counted
-     * its money again. One an older aFina only marked is left out once a person answered its money review.
+     * its money again. One an older aFina only marked is left out once its money is settled.
      */
-    private function stillBound(string $orderId, string $invoiceId, ?object $trace): bool
+    private function stillBound(string $orderId, object $row): bool
     {
-        $reference = $this->references->find($this->binding($orderId, $invoiceId));
+        $reference = $this->references->find($this->binding($orderId, (string) $row->invoice_id));
 
-        return $reference !== null && !(($reference->metadata['link'] ?? null) === 'unlinked' && $trace?->decided_action === InvoiceReviews::MONEY_CHECKED);
+        return $reference !== null && !(($reference->metadata['link'] ?? null) === 'unlinked' && $row->money_settled_at !== null);
     }
 
     /**
@@ -513,6 +525,12 @@ final class InvoiceTracer
     {
         return !($row->payment_status !== InvoiceFacts::UNKNOWN && $row->credit_status !== InvoiceFacts::UNKNOWN && (string) $row->paid_minor === '0'
             && (string) $row->credited_minor === '0' && !in_array($row->invoice_status, ['paid', 'abandoned'], true));
+    }
+
+    /** Whether a money review of aDolibarr is about this invoice: unlinked, maybe with money, and not settled yet. */
+    public static function awaitsMoneyCheck(object $row): bool
+    {
+        return $row->link === 'unlinked' && $row->money_settled_at === null && self::mayHoldMoney($row);
     }
 
     private function next(bool $settled): Carbon
