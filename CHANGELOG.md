@@ -26,6 +26,7 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - When Dolibarr unlinks an invoice from an order, the invoice is taken off the order in aFina. If it may carry money, a review asks you to check what aFina already counted (#27).
 - Gift cards used to pay are booked by their treatment: the part a single-purpose card paid is not taxed again, a promotional card is a discount, and a card of unknown treatment holds the export until a person decides. aDolibarr books nothing for expired cards.
 - aFina's capability overview shows what aDolibarr can do with a Dolibarr connection (#26).
+- The payments and credit notes on the invoices of an order can count for the order in aFina. This is off: switch on `invoices.report_money` only where customers pay into Dolibarr directly. It needs aFina 0.1.82 or newer and `php artisan migrate`. See [Money in the ledger](docs/export.md#money-in-the-ledger).
 
 ### Changed
 

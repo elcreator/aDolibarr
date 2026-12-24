@@ -9,6 +9,7 @@ use Elcreator\aDolibarr\Console\RecheckCommand;
 use Elcreator\aDolibarr\Invoices\InvoiceReviews;
 use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Invoices\InvoiceTracer;
+use Elcreator\aDolibarr\Invoices\MoneyReporter;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
@@ -28,6 +29,7 @@ use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Reconciliation\ReconciliationQueries;
@@ -126,6 +128,20 @@ class aDolibarrServiceProvider extends ServiceProvider
             $compare($this->app->make(ReconciliationSources::class), $this->app);
         } else {
             $this->app->afterResolving(ReconciliationSources::class, $compare);
+        }
+
+        // The source of money adopted from Dolibarr invoices. Registered with the reports off too: a person may still
+        // decide on what was reported before.
+        if (MoneyReporter::supported()) {
+            $source = static function (ProviderRegistry $providers): void {
+                $providers->hasInternalSource(MoneyReporter::SOURCE) || $providers->registerInternalSource(MoneyReporter::SOURCE);
+            };
+
+            if ($this->app->resolved(ProviderRegistry::class)) {
+                $source($this->app->make(ProviderRegistry::class));
+            } else {
+                $this->app->afterResolving(ProviderRegistry::class, $source);
+            }
         }
 
         // The invoice reviews: a missing link to an invoice, or an invoice of an order another service issues for.

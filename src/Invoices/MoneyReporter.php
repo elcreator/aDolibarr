@@ -1,0 +1,233 @@
+<?php
+
+namespace Elcreator\aDolibarr\Invoices;
+
+use Carbon\Carbon;
+use Elcreator\aDolibarr\Connection\DolibarrConnector;
+use Elcreator\aDolibarr\Orders\OrderExporter;
+use Elcreator\aDolibarr\Sync\SyncScope;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\External\AdoptionTarget;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMovement;
+use Elcreator\aFina\References\ExternalIdentity;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Reports the payments and credit notes Dolibarr shows on an order's invoice to aFina's ExternalMoneyLedger, which
+ * adopts each once or leaves it to a person. Needs aFina 0.1.82 or later: build it only when supported(). aDolibarr
+ * exports no payment to Dolibarr, so there is no export of its own to record with ExternalOrigins.
+ */
+final class MoneyReporter
+{
+    /** The internal payment source of money adopted from Dolibarr. */
+    public const SOURCE = 'dolibarr';
+
+    public const TABLE = 'adolibarr_reported_money';
+
+    /** Dolibarr payment type codes (c_paiement) and the method a capture is recorded with; any other is `other`, never cash. */
+    private const METHODS = ['VIR' => 'bank_transfer', 'CB' => 'card', 'LIQ' => 'cash', 'CHQ' => 'cheque', 'PRE' => 'direct_debit'];
+
+    /** @param \Closure(string $orderId): ?array{source: string, total: Money} $shop the shop order; null when it cannot be read */
+    public function __construct(private ExternalMoneyLedger $ledger, private ExternalReferenceRepository $references, private \Closure $shop)
+    {
+    }
+
+    /** Whether this aFina can take the reports. */
+    public static function supported(string $ledger = ExternalMoneyLedger::class): bool
+    {
+        return class_exists($ledger);
+    }
+
+    /**
+     * Reports what the invoice shows now, and withdraws what was reported before and a complete reading no longer shows.
+     * It never throws: what the ledger refuses is logged and tried again at the next reading.
+     */
+    public function report(SyncScope $scope, InvoiceFacts $facts): void
+    {
+        $this->quietly(function () use ($scope, $facts) {
+            $this->observe($scope, $facts);
+        });
+        $this->quietly(function () use ($scope, $facts) {
+            $this->withdraw($scope, $facts);
+        });
+    }
+
+    private function observe(SyncScope $scope, InvoiceFacts $facts): void
+    {
+        $movements = $facts->currency === null ? [] : [...self::payments($facts), ...self::credits($facts)];
+        $candidates = $movements === [] ? [] : $this->candidates($scope, $facts);
+
+        if ($candidates === []) {
+            return;
+        }
+
+        foreach ($movements as [$kind, $remoteId, $amount, $date, $method]) {
+            $this->quietly(function () use ($scope, $facts, $candidates, $kind, $remoteId, $amount, $date, $method) {
+                // Noted first: withdrawing what the ledger never took is harmless there.
+                DB::table(self::TABLE)->insertOrIgnore($this->key($scope, $facts) + ['kind' => $kind, 'remote_id' => $remoteId, 'created_at' => Carbon::now()]);
+                $this->ledger->observe(new ExternalMovement(self::SOURCE, $scope->connectionId, $scope->environment, '', $kind, $remoteId,
+                    new Money($amount, (string) $facts->currency), $candidates, allocationId: $facts->id, occurredAt: self::time($date), methodCode: $method));
+            });
+        }
+    }
+
+    private function withdraw(SyncScope $scope, InvoiceFacts $facts): void
+    {
+        // What a complete reading would report: a row left with nothing is as gone as one that is not listed.
+        $shown = [
+            ExternalMovement::PAYMENT => $facts->paymentStatus === InvoiceFacts::UNKNOWN || self::refs($facts) === null ? null : array_column(self::payments($facts), 1),
+            ExternalMovement::CREDIT => $facts->creditStatus === InvoiceFacts::UNKNOWN ? null : array_column(self::credits($facts), 1),
+        ];
+
+        foreach (DB::table(self::TABLE)->where($this->key($scope, $facts))->orderBy('id')->get() as $row) {
+            $listed = $shown[$row->kind] ?? null;
+
+            // Only a complete list says that a payment or credit note is gone.
+            if ($listed === null || in_array((string) $row->remote_id, $listed, true)) {
+                continue;
+            }
+
+            $this->quietly(function () use ($scope, $facts, $row) {
+                $this->ledger->withdraw($scope->environment, $scope->connectionId, '', (string) $row->kind, (string) $row->remote_id, $facts->id,
+                    $row->kind === ExternalMovement::PAYMENT ? ExternalMoneyLedger::DEALLOCATED : ExternalMoneyLedger::REVERSED,
+                    "Dolibarr invoice {$facts->id} no longer lists it");
+                DB::table(self::TABLE)->where('id', $row->id)->delete();
+            });
+        }
+    }
+
+    /**
+     * The orders bound to the invoice, each with its shop total as what it owes. None while an order Dolibarr lists for
+     * the invoice is not bound, or it does not say which it lists: the money may be that other order's.
+     *
+     * @return list<AdoptionTarget>
+     */
+    private function candidates(SyncScope $scope, InvoiceFacts $facts): array
+    {
+        if ($facts->orders === null) {
+            return [];
+        }
+
+        $invoice = new ExternalIdentity(DolibarrConnector::ID, InvoiceTracer::ENTITY, $facts->id, $scope->connectionId, $scope->environment);
+        $bound = [];
+
+        foreach ($this->references->reverse($invoice) as $reference) {
+            // aFina before 0.1.84 cannot end a binding: one Dolibarr unlinked is only marked there.
+            if (($reference->metadata['link'] ?? null) !== 'unlinked') {
+                $bound[$reference->local->localId] = ($reference->metadata['link'] ?? null) === 'manual';
+            }
+        }
+
+        $listed = [];
+
+        foreach ($facts->orders as $dolibarrOrder) {
+            $exports = $this->references->reverse(new ExternalIdentity(DolibarrConnector::ID, OrderExporter::ENTITY, $dolibarrOrder, $scope->connectionId, $scope->environment));
+
+            if (array_filter($exports, static fn ($export) => isset($bound[$export->local->localId])) === []) {
+                return [];
+            }
+
+            foreach ($exports as $export) {
+                $listed[$export->local->localId] = true;
+            }
+        }
+
+        // An order Dolibarr unlinked keeps its binding until it is read again itself; one a manager linked needs no link in Dolibarr.
+        $bound = array_filter($bound, static fn (bool $manual, int|string $orderId) => $manual || isset($listed[$orderId]), ARRAY_FILTER_USE_BOTH);
+        $candidates = [];
+
+        foreach (array_map('strval', array_keys($bound)) as $orderId) {
+            $shop = ($this->shop)($orderId);
+            // The source the order was exported from; an old export did not keep it.
+            $source = (string) ($this->references->find($scope->reference(OrderExporter::ENTITY, 'order', $orderId))?->metadata['commerce_source'] ?? '') ?: ($shop['source'] ?? '');
+
+            if ($source === '') {
+                return [];
+            }
+
+            // In the order's own currency, so money in another one is never taken for it.
+            $candidates[] = new AdoptionTarget(new OrderIdentity($scope->environment, $source, $orderId), '', $shop === null ? (string) $facts->currency : $shop['total']->currency,
+                $shop === null ? null : $shop['total']->amount_minor, $invoice, (string) $facts->ref);
+        }
+
+        return $candidates;
+    }
+
+    /** @return list<array{string, string, int, ?string, string}> one per payment ref: the ref is its identity in the ledger */
+    private static function payments(InvoiceFacts $facts): array
+    {
+        // A row whose amount could not be read is not listed. It, or a row without a ref, may be a part of any payment that is listed.
+        if ($facts->paidMinor === null || self::refs($facts) === null) {
+            return [];
+        }
+
+        $rows = [];
+
+        foreach ($facts->payments as $payment) {
+            if (self::absorbed($payment)) {
+                continue;
+            }
+
+            $rows[$payment['ref']] ??= [ExternalMovement::PAYMENT, $payment['ref'], 0, $payment['date'], self::METHODS[$payment['type'] ?? ''] ?? 'other'];
+            $rows[$payment['ref']][2] += $payment['amount_minor'];
+        }
+
+        return array_values(array_filter($rows, static fn (array $row) => $row[2] > 0));
+    }
+
+    /** @return list<string>|null the ref of every payment row; null when a row has none, as it may belong to any payment */
+    private static function refs(InvoiceFacts $facts): ?array
+    {
+        $refs = array_column(array_filter($facts->payments, static fn (array $payment) => !self::absorbed($payment)), 'ref');
+
+        return in_array(null, $refs, true) ? null : $refs;
+    }
+
+    /** @return list<array{string, string, int, ?string, string}> */
+    private static function credits(InvoiceFacts $facts): array
+    {
+        return array_values(array_filter(array_map(static fn (array $credit) => [ExternalMovement::CREDIT, $credit['id'], $credit['amount_minor'], $credit['date'], 'other'],
+            $facts->credits), static fn (array $row) => $row[2] > 0));
+    }
+
+    /**
+     * Whether the row is no payment but a discount the invoice absorbed: a credit note, a deposit or an excess received.
+     * Dolibarr lists it among the payments with the ref of the invoice it comes from and its description as the type,
+     * `(CREDIT_NOTE)`, `(DEPOSIT)` or `(EXCESS RECEIVED)`, ` (1)` or ` (2)` after it when it was split (20.0.4 source,
+     * CommonInvoice::getListOfPayments(); a discount with a text of its own has no source invoice and is not listed). Its money counts where it came from: the credit note, or that other invoice's payment.
+     *
+     * @param array{type: ?string, ...} $payment
+     */
+    private static function absorbed(array $payment): bool
+    {
+        return str_starts_with((string) $payment['type'], '(');
+    }
+
+    /** @return array{connection_id: string, environment: string, invoice_id: string} */
+    private function key(SyncScope $scope, InvoiceFacts $facts): array
+    {
+        return ['connection_id' => $scope->connectionId, 'environment' => $scope->environment, 'invoice_id' => $facts->id];
+    }
+
+    private function quietly(\Closure $call): void
+    {
+        try {
+            $call();
+        } catch (\Throwable $e) {
+            function_exists('report') && report($e);
+        }
+    }
+
+    /** Dolibarr gives a payment's time in the time zone of its server, which is not known: its day is kept, as aFina keeps a day. */
+    private static function time(?string $date): ?string
+    {
+        return match (true) {
+            preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/D', (string) $date) === 1 => substr((string) $date, 0, -1) . '.000Z',
+            preg_match('/^(\d{4})-(\d\d)-(\d\d)( \d\d:\d\d:\d\d)?$/D', (string) $date, $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1]) => "{$m[1]}-{$m[2]}-{$m[3]}T00:00:00.000Z",
+            default => null,
+        };
+    }
+}

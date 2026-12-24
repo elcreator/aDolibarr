@@ -19,6 +19,7 @@ final readonly class InvoiceFacts
     /**
      * @param list<array{ref: ?string, amount_minor: int, date: ?string, type: ?string}> $payments
      * @param list<array{id: string, ref: ?string, amount_minor: int, date: ?string}> $credits
+     * @param list<string>|null $orders ids of the Dolibarr orders the invoice is linked to; null when Dolibarr does not say
      */
     public function __construct(
         public string $id,
@@ -41,6 +42,7 @@ final readonly class InvoiceFacts
         public ?string $postedAt,
         public ?string $postingReason,
         public int $ordersOnInvoice,
+        public ?array $orders = null,
     ) {
     }
 
@@ -143,6 +145,8 @@ final readonly class InvoiceFacts
             postedAt: $posting['at'] ?? null,
             postingReason: $posting['reason'] ?? null,
             ordersOnInvoice: is_array($linkedOrders) ? count($linkedOrders) : 0,
+            orders: is_array($invoice['linkedObjectsIds'] ?? null) && ($linkedOrders === null || is_array($linkedOrders))
+                ? array_values(array_unique(array_map(static fn ($id) => is_scalar($id) ? (string) $id : '', $linkedOrders ?? []))) : null,
         );
     }
 

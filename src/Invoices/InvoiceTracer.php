@@ -12,6 +12,7 @@ use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Privacy\Erasures;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
@@ -62,23 +63,35 @@ final class InvoiceTracer
         private int $intervalHours = 24,
         private int $staleDays = 7,
         private ?bool $detaches = null,
+        private ?MoneyReporter $money = null,
     ) {
         // aFina before 0.1.84 cannot end a binding: the binding is only marked unlinked there.
         $this->detaches ??= method_exists($this->references, 'detach');
     }
 
     /**
-     * The tracer of a connection as the site is set up: a PostingReader the site bound and aFina's issuer of the order.
+     * The tracer of a connection as the site is set up: a PostingReader the site bound, aFina's issuer of the order, and
+     * the money reports when `invoices.report_money` is on and aFina has the ledger.
      *
      * @param array<string, mixed> $config `cms.settings.aDolibarr`
      */
     public static function make(OrderAccess $access, Container $app, array $config): self
     {
         $invoices = (array) ($config['invoices'] ?? []);
+        $money = ($invoices['report_money'] ?? false) === true && MoneyReporter::supported()
+            ? new MoneyReporter($app->make(ExternalMoneyLedger::class), $app->make(ExternalReferenceRepository::class), static function (string $orderId) use ($access): ?array {
+                try {
+                    $order = $access->shop()->get($orderId);
+
+                    return ['source' => $order->source, 'total' => $order->total];
+                } catch (\Throwable) {
+                    return null;
+                }
+            }) : null;
 
         return new self($access->scope, new InvoiceReader($access->client(), $app->bound(PostingReader::class) ? $app->make(PostingReader::class) : null),
             $app->make(ExternalReferenceRepository::class), new InvoiceStore(), self::issuer($app),
-            max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)));
+            max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)), money: $money);
     }
 
     /**
@@ -216,6 +229,8 @@ final class InvoiceTracer
             $unbound = $invoice !== null && $this->bind($orderId, $id, $link) || $unbound;
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());
+            // Also when nothing changed: the ledger takes a repeat as nothing, and a report it refused before is made again.
+            $invoice === null || $this->money?->report($this->scope, $facts);
         }
 
         // Invoices a resumed cycle skips were bound by an earlier run, which may have been refused: bind them again.
