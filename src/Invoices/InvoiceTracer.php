@@ -266,7 +266,7 @@ final class InvoiceTracer
 
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
         $all = $this->store->links($connection, $environment, $orderId);
-        // Once every unlinked invoice that may carry money is linked again, the money counted for the order is its own again.
+        // Once every unlinked invoice still waiting for a check is linked again, the money counted for the order is its own again.
         $moneyLeft = array_filter($all, self::awaitsMoneyCheck(...)) !== [];
         $rows = array_filter($all, fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
             && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
