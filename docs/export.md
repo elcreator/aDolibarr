@@ -494,7 +494,9 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
   credits counted through the invoice are taken off the order, and each payment waits for a person as
   `EXTERNAL_MONEY_UNBOUND` in aFina's external money reviews (see aFina's [An unlinked
   invoice](https://github.com/elcreator/aFina/blob/main/docs/external-money.md#an-unlinked-invoice)). Linked again, the
-  money counts again at the next report, so with `invoices.report_money` off a person decides that review. On an older
+  money counts again at the next report, so with `invoices.report_money` off a person decides that review. Money counted
+  before aFina's 0.1.86 migration has no invoice kept with it, so aFina asks a person about it whichever invoice of the
+  order was unlinked. On an older
   aFina the money stays counted, and an `INVOICE_UNLINKED_MONEY` review asks a person to check it when the invoice may
   carry money. A payment Dolibarr recorded after the last reading of the invoice and before the unlink was never counted.
 - When aFina refuses to bind an invoice, aFina 0.1.86 says why: a binding other workers keep changing is tried again in
