@@ -467,6 +467,27 @@ it('holds a day that has not begun on the website, without a review, and reads t
     'UTC' => ['UTC', '2026-12-22 23:00:00', '2026-12-23 00:00:00'],
 ]);
 
+it('keeps the day of a held payment over the runs of a cycle that skip its invoice', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-23');
+    $this->dolibarr->order('2', ['10', '11', '12']);
+    $this->dolibarr->invoice('11', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->invoice('12', '100.00000000', ['2'], '100.00000000');
+    $tracer = ($this->tracer)();
+
+    // Invoice 10 takes 3 requests and the order 1: the first run stops inside invoice 11, the second inside invoice 12.
+    foreach ([['11', 5], ['12', 5]] as [$stopsAt, $requests]) {
+        $tracer->poll(10, $requests);
+        expect(DB::table(InvoiceStore::TRACES)->value('resume_invoice_id'))->toBe($stopsAt);
+    }
+
+    $tracer->poll(10, 100);
+    $trace = DB::table(InvoiceStore::TRACES)->first();
+
+    expect($trace)->resume_invoice_id->toBeNull()->resume_progress->toBeNull()
+        ->and(substr((string) $trace->next_check_at, 0, 19))->toBe('2026-12-23 05:00:00');
+});
+
 it('does not withdraw a reported payment whose day was moved ahead', function () {
     adolibarrNeedsSiteDays();
     ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22');

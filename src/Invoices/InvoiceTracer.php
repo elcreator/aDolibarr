@@ -218,12 +218,13 @@ final class InvoiceTracer
 
         // Bindings aFina refused, by the reason; and whether a detach did not apply.
         [$refused, $unbound] = [[], false];
-        // When the first payment held back by the money reports has its day.
-        $begins = null;
+        // When the first payment held back by the money reports has its day; a resumed cycle keeps what the invoices it skips said.
+        $begins = $cursor !== false && isset($resumed['begins'])
+            ? Carbon::createFromTimestamp((int) $resumed['begins'])->setTimezone(date_default_timezone_get()) : null;
 
         foreach ($todo as $id) {
             // What a run read of an invoice before its bound: only that invoice goes on from it.
-            $progress = is_array($resumed) && ($resumed['invoice'] ?? null) === $id ? $resumed : ['invoice' => $id];
+            $progress = is_array($resumed) && ($resumed['invoice'] ?? null) === $id ? array_diff_key($resumed, ['begins' => null]) : ['invoice' => $id];
 
             try {
                 $invoice = $this->reader->invoice($id);
@@ -231,6 +232,7 @@ final class InvoiceTracer
             } catch (InvoiceBudgetReached $e) {
                 // The next run starts at this invoice and goes on from what was read of it.
                 $progress = $e->progress === [] ? $progress : $e->progress;
+                $progress += $begins === null ? [] : ['begins' => $begins->getTimestamp()];
 
                 return $this->store->saveTrace($connection, $environment, $orderId, $base + ['resume_invoice_id' => $id,
                     'resume_progress' => count($progress) > 1 ? json_encode($progress) : null, 'next_check_at' => Carbon::now()]);
