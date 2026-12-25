@@ -351,7 +351,7 @@ php artisan adolibarr:recheck main --order=1001
 
 An export is followed from the moment it completes; an export from an older aDolibarr from the moment the order
 comparison reads it. An order is read again after `invoices.interval_hours`, and one whose invoices are all paid or
-abandoned after `invoices.stale_days`.
+abandoned after `invoices.stale_days`; either is read sooner when a payment dated ahead [waits for its day](#money-in-the-ledger).
 
 The bounds stop a reading inside an order too. An order that does not fit in one run keeps what was read and goes on at the
 invoice left, in the next run; its state and reviews change only when a whole reading is done. A review for a missing link also
@@ -463,7 +463,17 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 
 - The payment type sets the method: `VIR` bank transfer, `CB` card, `LIQ` cash, `CHQ` cheque, `PRE` direct debit. Any
   other type is `other`, never cash.
-- Dolibarr gives a payment's time in the time zone of its server, which it does not name, so only the day is kept.
+- Dolibarr gives a payment's time in the time zone of its server, which it does not name, so only the day is kept. With
+  aFina 0.1.87 or later, its migrations run, it is reported as a day (`occurredOn`), so aFina records the day Dolibarr shows
+  whatever the time zone of the website (the EVO setting *Site timezone*). An older aFina is told midnight UTC of that day
+  and compares days in UTC. A date with its time and `Z`, such as a credit note's, stays a time.
+- With such an aFina, a payment dated on a day that has not begun on the website is not reported yet, and no review opens. The
+  order is read again once the day has begun. A payment reported before and then dated ahead keeps what aFina counted.
+- Earlier versions reported midnight UTC to aFina 0.1.87 too, which took it for the day before on a website west of UTC.
+  aDolibarr corrects no recorded day: at the next reading aFina sees another day. For a payment it counted already,
+  `EXTERNAL_MONEY_CASH_REDATED` opens with both days, and its day in Finance stays. A payment that still waits for a person
+  takes the right day, with a `redated` event, and its review counts as a new one. Payments recorded east of UTC, in UTC or
+  before that aFina migration have the right day, and nothing opens for them.
 - The candidates are the orders bound to the invoice, each with its shop total as what it owes. An invoice is reported
   only when every order Dolibarr lists for it is bound, so the money of a consolidated invoice is never taken for its
   first order alone. While Dolibarr does not say which orders it lists, nothing is reported. With two orders bound, a

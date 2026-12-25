@@ -218,6 +218,8 @@ final class InvoiceTracer
 
         // Bindings aFina refused, by the reason; and whether a detach did not apply.
         [$refused, $unbound] = [[], false];
+        // When the first payment held back by the money reports has its day.
+        $begins = null;
 
         foreach ($todo as $id) {
             // What a run read of an invoice before its bound: only that invoice goes on from it.
@@ -251,7 +253,8 @@ final class InvoiceTracer
 
             $this->store->saveLink($connection, $environment, $orderId, $id, $link, $facts->columns());
             // Also when nothing changed: the ledger takes a repeat as nothing, and a report it refused before is made again.
-            $invoice === null || $this->money?->report($this->scope, $facts);
+            $held = $invoice === null ? null : $this->money?->report($this->scope, $facts);
+            $begins = $held === null ? $begins : min($begins ?? $held, $held);
         }
 
         // Invoices a resumed cycle skips were bound by an earlier run, which may have been refused: bind them again.
@@ -288,6 +291,7 @@ final class InvoiceTracer
         $refused = array_filter($refused);
         // Contention passes by itself: the next run tries again.
         $next = in_array(self::CONTENDED, $refused, true) ? Carbon::now() : $this->next($state === self::LINKED && $settled && !$unbound && $refused === []);
+        $next = $begins !== null && $begins < $next ? Carbon::instance($begins) : $next;
 
         return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft, in_array(self::CONFLICT, $refused, true))
             + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);
