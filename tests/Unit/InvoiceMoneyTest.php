@@ -488,6 +488,22 @@ it('keeps the day of a held payment over the runs of a cycle that skip its invoi
         ->and(substr((string) $trace->next_check_at, 0, 19))->toBe('2026-12-23 05:00:00');
 });
 
+it('stores the day of a held payment as a time of the server, not of UTC', function () {
+    adolibarrNeedsSiteDays();
+    $zone = date_default_timezone_get();
+    date_default_timezone_set('Asia/Tokyo');
+
+    try {
+        ($this->paidOn)('America/New_York', '2026-12-23 04:00:00', '2026-12-23');
+        Carbon::setTestNow(Carbon::parse('2026-12-23 04:00:00', 'UTC')->setTimezone('Asia/Tokyo'));
+
+        // 05:00 UTC is 14:00 in Tokyo, where `next_check_at` is compared with the server's time.
+        expect(substr((string) ($this->tracer)()->trace('1001')->next_check_at, 0, 19))->toBe('2026-12-23 14:00:00');
+    } finally {
+        date_default_timezone_set($zone);
+    }
+});
+
 it('does not withdraw a reported payment whose day was moved ahead', function () {
     adolibarrNeedsSiteDays();
     ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22');

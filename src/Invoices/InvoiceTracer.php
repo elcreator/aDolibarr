@@ -220,7 +220,7 @@ final class InvoiceTracer
         [$refused, $unbound] = [[], false];
         // When the first payment held back by the money reports has its day; a resumed cycle keeps what the invoices it skips said.
         $begins = $cursor !== false && isset($resumed['begins'])
-            ? Carbon::createFromTimestamp((int) $resumed['begins'])->setTimezone(date_default_timezone_get()) : null;
+            ? new \DateTimeImmutable('@' . (int) $resumed['begins']) : null;
 
         foreach ($todo as $id) {
             // What a run read of an invoice before its bound: only that invoice goes on from it.
@@ -293,7 +293,8 @@ final class InvoiceTracer
         $refused = array_filter($refused);
         // Contention passes by itself: the next run tries again.
         $next = in_array(self::CONTENDED, $refused, true) ? Carbon::now() : $this->next($state === self::LINKED && $settled && !$unbound && $refused === []);
-        $next = $begins !== null && $begins < $next ? Carbon::instance($begins) : $next;
+        // The column holds the server's time, and the day of a payment comes in UTC.
+        $next = $begins !== null && $begins < $next ? Carbon::instance($begins)->setTimezone(date_default_timezone_get()) : $next;
 
         return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft, in_array(self::CONFLICT, $refused, true))
             + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);
