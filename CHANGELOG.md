@@ -33,6 +33,8 @@ Changes since 0.1.10. The number in brackets is the pull request.
 ### Changed
 
 - Before an order is validated, every line is compared with what was sent: product, quantity, price, VAT rate and code, discount, NPR flag and net amount. A difference names the line and the field (#22).
+- With `invoices.report_money` on and aFina 0.1.87 or newer, its migrations run, the day of a payment is reported as a day. Before, a website west of UTC recorded the day before. A payment dated on a day that has not begun on the website waits for it, without a review.
+- Payments that aFina 0.1.87 recorded a day early on such a website are not changed silently. For each one already counted, aFina opens an `EXTERNAL_MONEY_CASH_REDATED` review that names both days, and Finance keeps the day it has. A payment that still waits in a review takes the right day, with an event in its history. See [Money in the ledger](docs/export.md#money-in-the-ledger).
 - A cancelled shop order cancels its Dolibarr order only when that still has the exported customer and lines and was not changed. Otherwise a person decides, or the cancellation is tried again (#23).
 
 ## 0.1.10 and earlier

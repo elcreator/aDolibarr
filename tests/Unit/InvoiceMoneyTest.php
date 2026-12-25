@@ -38,12 +38,19 @@ beforeEach(function () {
     $this->ledger = $this->app->make(ExternalMoneyLedger::class);
     // Shop totals in minor units by order id; an order that is not here cannot be read.
     $this->due = ['1001' => 10000, '1002' => 5000];
-    $this->tracer = function (string $currency = 'EUR', ?bool $detaches = null): InvoiceTracer {
+    $this->tracer = function (string $currency = 'EUR', ?bool $detaches = null, ?bool $daily = null): InvoiceTracer {
         $shop = fn (string $id) => isset($this->due[$id]) ? ['source' => 'scommerce', 'total' => new Money($this->due[$id], $currency)] : null;
 
         return new InvoiceTracer(new SyncScope(ADOLIBARR_INV_CONN, 'live'), new InvoiceReader(adolibarrClient($this->dolibarr->http())), new ExternalReferenceRepository(),
-            new InvoiceStore(), detaches: $detaches, money: new MoneyReporter($this->ledger, new ExternalReferenceRepository(), $shop));
+            new InvoiceStore(), detaches: $detaches, money: new MoneyReporter($this->ledger, new ExternalReferenceRepository(), $shop, $daily));
     };
+    // The website's time zone, the time now (UTC) and a payment of the whole order with this date in Dolibarr.
+    $this->paidOn = function (string $zone, string $now, mixed $date): void {
+        AdolibarrTestCore::$config['site_timezone'] = $zone;
+        Carbon::setTestNow(Carbon::parse($now, 'UTC'));
+        $this->dolibarr->payments['10'] = [adolibarrPay('100.00000000', 'PAY-D', 'VIR', $date)];
+    };
+    $this->money = fn (): ?object => DB::table(ExternalMoneyLedger::TABLE)->first();
     $this->movements = fn (): array => DB::table(ExternalMoneyLedger::TABLE)->orderBy('id')->get(['kind', 'remote_id', 'allocation_id', 'amount_minor', 'state', 'code', 'source'])
         ->map(static fn ($row) => (array) $row)->all();
     $this->events = fn (): int => DB::table(ExternalMoneyLedger::EVENTS)->count();
@@ -407,3 +414,159 @@ it('registers the source of adopted money with the provider, whenever the regist
 it('works without the money ledger of a newer aFina', function () {
     expect(MoneyReporter::supported('Elcreator\aFina\Finance\External\NoSuchLedger'))->toBeFalse()->and(MoneyReporter::supported())->toBeTrue();
 });
+
+function adolibarrNeedsSiteDays(): void
+{
+    MoneyReporter::takesDay() || test()->markTestSkipped('Days at the website need aFina 0.1.87.');
+}
+
+it('reports the day of a payment as that day in every time zone of the website', function (string $zone, string $now) {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)($zone, $now, '2026-12-22 23:30:00');
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-22')->day_zone->toBe($zone);
+
+    // Read again later, it is the same day.
+    Carbon::setTestNow(Carbon::parse('2026-12-24 12:00:00', 'UTC'));
+    $events = ($this->events)();
+    ($this->tracer)()->trace('1001');
+    expect(($this->events)())->toBe($events)->and(($this->money)()->code)->toBeNull();
+})->with([
+    'west of UTC' => ['America/New_York', '2026-12-22 15:00:00'],
+    // The day has begun there while midnight UTC of it is still ahead.
+    'east of UTC' => ['Pacific/Auckland', '2026-12-21 12:00:00'],
+    'UTC' => ['UTC', '2026-12-22 10:00:00'],
+]);
+
+it('keeps a real time a time', function () {
+    adolibarrNeedsSiteDays();
+    // 02:30 UTC is still the evening before in New York.
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22T02:30:00Z');
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->money)())->occurred_on->toBe('2026-12-21')->occurred_at->toStartWith('2026-12-22 02:30:00');
+});
+
+it('holds a day that has not begun on the website, without a review, and reads the invoice again when it begins', function (string $zone, string $before, string $begins) {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)($zone, $before, '2026-12-23');
+    $trace = ($this->tracer)()->trace('1001');
+
+    expect(($this->money)())->toBeNull()
+        ->and(DB::table(MoneyReporter::TABLE)->count())->toBe(0)
+        ->and($trace->review_code)->toBeNull()
+        ->and(substr((string) $trace->next_check_at, 0, 19))->toBe($begins);
+
+    Carbon::setTestNow(Carbon::parse($begins, 'UTC'));
+    ($this->tracer)()->poll(10, 100);
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-23');
+})->with([
+    'west of UTC' => ['America/New_York', '2026-12-23 04:00:00', '2026-12-23 05:00:00'],
+    'east of UTC' => ['Pacific/Auckland', '2026-12-22 10:00:00', '2026-12-22 11:00:00'],
+    'UTC' => ['UTC', '2026-12-22 23:00:00', '2026-12-23 00:00:00'],
+]);
+
+it('keeps the day of a held payment over the runs of a cycle that skip its invoice', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-23');
+    $this->dolibarr->order('2', ['10', '11', '12']);
+    $this->dolibarr->invoice('11', '100.00000000', ['2'], '100.00000000');
+    $this->dolibarr->invoice('12', '100.00000000', ['2'], '100.00000000');
+    $tracer = ($this->tracer)();
+
+    // Invoice 10 takes 3 requests and the order 1: the first run stops inside invoice 11, the second inside invoice 12.
+    foreach ([['11', 5], ['12', 5]] as [$stopsAt, $requests]) {
+        $tracer->poll(10, $requests);
+        expect(DB::table(InvoiceStore::TRACES)->value('resume_invoice_id'))->toBe($stopsAt);
+    }
+
+    $tracer->poll(10, 100);
+    $trace = DB::table(InvoiceStore::TRACES)->first();
+
+    expect($trace)->resume_invoice_id->toBeNull()->resume_progress->toBeNull()
+        ->and(substr((string) $trace->next_check_at, 0, 19))->toBe('2026-12-23 05:00:00');
+});
+
+it('stores the day of a held payment as a time of the server, not of UTC', function () {
+    adolibarrNeedsSiteDays();
+    $zone = date_default_timezone_get();
+    date_default_timezone_set('Asia/Tokyo');
+
+    try {
+        ($this->paidOn)('America/New_York', '2026-12-23 04:00:00', '2026-12-23');
+        Carbon::setTestNow(Carbon::parse('2026-12-23 04:00:00', 'UTC')->setTimezone('Asia/Tokyo'));
+
+        // 05:00 UTC is 14:00 in Tokyo, where `next_check_at` is compared with the server's time.
+        expect(substr((string) ($this->tracer)()->trace('1001')->next_check_at, 0, 19))->toBe('2026-12-23 14:00:00');
+    } finally {
+        date_default_timezone_set($zone);
+    }
+});
+
+it('does not withdraw a reported payment whose day was moved ahead', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)()->trace('1001');
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-28');
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->code->toBeNull()->occurred_on->toBe('2026-12-22');
+});
+
+it('reports midnight UTC to an aFina that takes no day', function () {
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22 23:30:00');
+    ($this->tracer)(daily: false)->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->occurred_at->toStartWith('2026-12-22 00:00:00');
+});
+
+it('takes no day before the migration of aFina that keeps it has run', function () {
+    adolibarrNeedsSiteDays();
+    DB::getSchemaBuilder()->table(ExternalMoneyLedger::TABLE, static fn ($table) => $table->dropColumn('day_zone'));
+
+    expect(MoneyReporter::takesDay())->toBeFalse();
+});
+
+// aDolibarr reported midnight UTC until now: aFina 0.1.87 took it for the day before on a website west of UTC.
+it('leaves the day of a payment aFina counted a day early to a person', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)(daily: false)->trace('1001');
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-21');
+    $payments = DB::table('afina_payments')->get()->all();
+
+    ($this->tracer)()->trace('1001');
+    expect(($this->money)())->code->toBe('EXTERNAL_MONEY_CASH_REDATED')->occurred_on->toBe('2026-12-21')->reported_on->toBe('2026-12-22')
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($payments);
+});
+
+it('gives a payment that still waits its right day, with an event', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22');
+    $this->dolibarr->payments['10'][0]['amount'] = '40.00000000';
+    ($this->tracer)(daily: false)->trace('1001');
+    expect(($this->money)())->state->toBe('review')->occurred_on->toBe('2026-12-21');
+    $revision = ($this->money)()->revision;
+
+    ($this->tracer)()->trace('1001');
+    expect(($this->money)())->state->toBe('review')->occurred_on->toBe('2026-12-22')
+        ->and((int) ($this->money)()->revision)->toBeGreaterThan((int) $revision)
+        ->and(DB::table(ExternalMoneyLedger::EVENTS)->where('kind', 'redated')->count())->toBe(1);
+});
+
+it('asks nothing about a payment recorded with its right day before', function (string $zone, bool $migrated) {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)($zone, '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)(daily: false)->trace('1001');
+    // An older aFina, or one before its migration, kept no day: it is the one in UTC.
+    $migrated || DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_on' => null, 'day_zone' => null]);
+    $events = ($this->events)();
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->money)()->code)->toBeNull()->and(($this->events)())->toBe($events);
+})->with([
+    'east of UTC' => ['Europe/Prague', true],
+    'UTC' => ['UTC', true],
+    'west of UTC, before the migration' => ['America/New_York', false],
+]);

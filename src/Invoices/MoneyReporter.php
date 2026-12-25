@@ -13,6 +13,7 @@ use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Support\SiteDay;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -30,8 +31,11 @@ final class MoneyReporter
     /** Dolibarr payment type codes (c_paiement) and the method a capture is recorded with; any other is `other`, never cash. */
     private const METHODS = ['VIR' => 'bank_transfer', 'CB' => 'card', 'LIQ' => 'cash', 'CHQ' => 'cheque', 'PRE' => 'direct_debit'];
 
-    /** @param \Closure(string $orderId): ?array{source: string, total: Money} $shop the shop order; null when it cannot be read */
-    public function __construct(private ExternalMoneyLedger $ledger, private ExternalReferenceRepository $references, private \Closure $shop)
+    /**
+     * @param \Closure(string $orderId): ?array{source: string, total: Money} $shop the shop order; null when it cannot be read
+     * @param bool|null $daily whether aFina takes a day; null asks it
+     */
+    public function __construct(private ExternalMoneyLedger $ledger, private ExternalReferenceRepository $references, private \Closure $shop, private ?bool $daily = null)
     {
     }
 
@@ -41,37 +45,64 @@ final class MoneyReporter
         return class_exists($ledger);
     }
 
+    /** Whether aFina takes a day without a time and keeps it: 0.1.87 with its migration run. Before that it would keep midnight UTC of it. */
+    public static function takesDay(): bool
+    {
+        return class_exists(SiteDay::class) && property_exists(ExternalMovement::class, 'occurredOn')
+            && DB::getSchemaBuilder()->hasColumns(ExternalMoneyLedger::TABLE, ['occurred_on', 'reported_on', 'settled_on', 'day_zone']);
+    }
+
     /**
      * Reports what the invoice shows now, and withdraws what was reported before and a complete reading no longer shows.
      * It never throws: what the ledger refuses is logged and tried again at the next reading.
+     *
+     * @return \DateTimeImmutable|null when the first day held back begins on the website; null when none is
      */
-    public function report(SyncScope $scope, InvoiceFacts $facts): void
+    public function report(SyncScope $scope, InvoiceFacts $facts): ?\DateTimeImmutable
     {
-        $this->quietly(function () use ($scope, $facts) {
-            $this->observe($scope, $facts);
+        $begins = null;
+        $this->quietly(function () use ($scope, $facts, &$begins) {
+            $begins = $this->observe($scope, $facts);
         });
         $this->quietly(function () use ($scope, $facts) {
             $this->withdraw($scope, $facts);
         });
+
+        return $begins;
     }
 
-    private function observe(SyncScope $scope, InvoiceFacts $facts): void
+    private function observe(SyncScope $scope, InvoiceFacts $facts): ?\DateTimeImmutable
     {
         $movements = $facts->currency === null ? [] : [...self::payments($facts), ...self::credits($facts)];
         $candidates = $movements === [] ? [] : $this->candidates($scope, $facts);
 
         if ($candidates === []) {
-            return;
+            return null;
         }
 
+        $daily = $this->daily ?? self::takesDay();
+        $begins = null;
+
         foreach ($movements as [$kind, $remoteId, $amount, $date, $method]) {
-            $this->quietly(function () use ($scope, $facts, $candidates, $kind, $remoteId, $amount, $date, $method) {
+            $day = $daily ? self::day($date) : null;
+
+            // Finance refuses a payment from the future. Held only here: for withdraw() Dolibarr does list it.
+            if ($day !== null && !SiteDay::hasBegun($day)) {
+                $begins = min($begins ?? SiteDay::at($day), SiteDay::at($day));
+                continue;
+            }
+
+            // An aFina before 0.1.87 has no parameter `occurredOn`.
+            $named = ['allocationId' => $facts->id, 'methodCode' => $method] + ($day === null ? ['occurredAt' => self::time($date)] : ['occurredOn' => $day]);
+            $this->quietly(function () use ($scope, $facts, $candidates, $kind, $remoteId, $amount, $named) {
                 // Noted first: withdrawing what the ledger never took is harmless there.
                 DB::table(self::TABLE)->insertOrIgnore($this->key($scope, $facts) + ['kind' => $kind, 'remote_id' => $remoteId, 'created_at' => Carbon::now()]);
                 $this->ledger->observe(new ExternalMovement(self::SOURCE, $scope->connectionId, $scope->environment, '', $kind, $remoteId,
-                    new Money($amount, (string) $facts->currency), $candidates, allocationId: $facts->id, occurredAt: self::time($date), methodCode: $method));
+                    new Money($amount, (string) $facts->currency), $candidates, ...$named));
             });
         }
+
+        return $begins;
     }
 
     private function withdraw(SyncScope $scope, InvoiceFacts $facts): void
@@ -221,13 +252,22 @@ final class MoneyReporter
         }
     }
 
-    /** Dolibarr gives a payment's time in the time zone of its server, which is not known: its day is kept, as aFina keeps a day. */
+    /** The day of a date without a time zone. Dolibarr gives a payment's time in the zone of its server, which is not known: only its day is kept. */
+    private static function day(?string $date): ?string
+    {
+        return preg_match('/^(\d{4})-(\d\d)-(\d\d)( \d\d:\d\d:\d\d)?$/D', (string) $date, $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
+            ? "{$m[1]}-{$m[2]}-{$m[3]}" : null;
+    }
+
+    /** The time of a date; a day is midnight UTC, as an aFina that takes no day compares days in UTC. */
     private static function time(?string $date): ?string
     {
-        return match (true) {
-            preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/D', (string) $date) === 1 => substr((string) $date, 0, -1) . '.000Z',
-            preg_match('/^(\d{4})-(\d\d)-(\d\d)( \d\d:\d\d:\d\d)?$/D', (string) $date, $m) === 1 && checkdate((int) $m[2], (int) $m[3], (int) $m[1]) => "{$m[1]}-{$m[2]}-{$m[3]}T00:00:00.000Z",
-            default => null,
-        };
+        if (preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/D', (string) $date) === 1) {
+            return substr((string) $date, 0, -1) . '.000Z';
+        }
+
+        $day = self::day($date);
+
+        return $day === null ? null : $day . 'T00:00:00.000Z';
     }
 }
