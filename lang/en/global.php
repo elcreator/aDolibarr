@@ -28,10 +28,10 @@ return [
     'health_settings' => 'Connection settings',
     'health_status' => 'Dolibarr status',
     'health_probe' => 'Access to :domain',
-    'health_time_zone' => 'The time zone Dolibarr works in is not set. Its days are read as those of a server between UTC-11 and UTC+12.',
+    'health_time_zone' => 'The time zone Dolibarr works in is not set. Its days are read as those of a server between UTC-11 and UTC+12. Enter the time zone in this connection.',
     'setup_time_zone' => 'Time zone of Dolibarr',
     'setup_time_zone_ok' => 'Days of Dolibarr are read in :zone.',
-    'setup_time_zone_affects' => 'The day of exported orders in Dolibarr and the day of its credit notes in aFina.',
+    'setup_time_zone_affects' => 'The day of exported orders in Dolibarr, and the day of its payments and credit notes in aFina.',
     'setup_time_zone_action' => 'Ask who runs Dolibarr for the time zone of its server and enter it in the connection.',
     'health_skipped' => 'Skipped: the time budget is used up.',
 

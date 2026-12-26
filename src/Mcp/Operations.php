@@ -442,6 +442,7 @@ final class Operations
         $status = null;
         $access = [];
         $settings = null;
+        $zone = null;
 
         foreach ((array) ($report['steps'] ?? []) as $step) {
             $view = ['status' => (string) $step['status'], 'code' => $step['code'] ?? null, 'remedy' => self::remedy($step['code'] ?? null)];
@@ -450,6 +451,8 @@ final class Operations
                 $settings = $view;
             } elseif ($step['id'] === 'status') {
                 $status = $view;
+            } elseif ($step['id'] === DolibarrDay::FIELD) {
+                $zone = ['remedy' => Remedy::text('aDolibarr::global.health_time_zone')] + $view;
             } elseif (str_starts_with((string) $step['id'], 'probe:')) {
                 $domain = (string) ($step['replace']['domain'] ?? explode(':', (string) $step['id'])[1]);
                 // A domain fails when any of its probes fails.
@@ -463,6 +466,8 @@ final class Operations
             'version' => $report['dolibarr_version'] ?? null,
             'features' => array_filter((array) ($report['features'] ?? []), 'is_bool'),
             'settings' => $settings,
+            // Null when the time zone of Dolibarr is set.
+            'time_zone' => $zone,
             'api' => $status,
             'access' => $access,
             'duration_ms' => (int) ($report['duration_ms'] ?? 0),

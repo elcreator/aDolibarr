@@ -16,7 +16,6 @@ use Elcreator\aFina\Connectors\ConnectorManifest;
 use Elcreator\aFina\Connectors\MappingCheck;
 use Elcreator\aFina\Connectors\MappingCheckFailed;
 use Elcreator\aFina\Connectors\MappingValueValidator;
-use Illuminate\Container\Container;
 use Illuminate\Http\Client\Factory;
 
 final class DolibarrConnector implements ConnectorInterface, MappingValueValidator
@@ -117,22 +116,19 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
         $report = (new HealthCheck($this->http, $this->budgetSeconds))->run($config, $this->apiKey($connection), $domains, $this->clientDefaults);
         $kernel = $this->kernel ?? new KernelSupport();
 
+        if (DolibarrDay::zone($config) === null) {
+            // A warning degrades the connection and stops nothing. First, as aFina cuts a long message at its end.
+            $report = new HealthReport([['id' => DolibarrDay::FIELD, 'status' => 'warn', 'code' => 'TIME_ZONE_NOT_SET', 'message_key' => 'aDolibarr::global.health_time_zone',
+                'replace' => []], ...$report->steps], $report->version, $report->features, $report->durationMs);
+        }
+
         if (!$kernel->supported()) {
             // Dolibarr may answer, but without the kernel APIs nothing is exported.
             $report = new HealthReport([['id' => 'kernel', 'status' => 'fail', 'code' => 'AFINA_TOO_OLD', 'message_key' => 'aDolibarr::global.error_afina_too_old',
                 'replace' => ['missing' => implode(', ', $kernel->missing())]], ...$report->steps], $report->version, $report->features, $report->durationMs);
         }
 
-        $answer = $report->toArray();
-
-        if (DolibarrDay::zone($config) === null) {
-            // Nothing is broken, so the connection stays active; the message shows it in the manager.
-            $answer['steps'][] = ['id' => DolibarrDay::FIELD, 'status' => 'info', 'code' => 'TIME_ZONE_NOT_SET', 'message_key' => 'aDolibarr::global.health_time_zone', 'replace' => []];
-            $app = Container::getInstance();
-            $answer += $answer['status'] === 'active' && $app->bound('translator') ? ['message' => (string) $app->make('translator')->get('aDolibarr::global.health_time_zone')] : [];
-        }
-
-        return $answer;
+        return $report->toArray();
     }
 
     /** aFina K28: the mapping value check of the manager form and the mapping tools. */

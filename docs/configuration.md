@@ -46,10 +46,15 @@ The setting belongs to the connection, since each Dolibarr may run elsewhere. Th
 the time zone of the website is never used in its place.
 
 While it is not set, aDolibarr reads the days as right for a server between UTC-11 and UTC+12. For a server further east,
-such as one in New Zealand in summer, they may be wrong by a day. "Test connection" and aFina's readiness page (*Time zone
-of Dolibarr*) then say that it is not set, and `adolibarr.status` shows `time_zone` as null. The connection stays active.
+such as one in New Zealand in summer, they may be wrong by a day. The connection is then `degraded`: "Test connection" names
+the missing time zone, also beside other problems, aFina's readiness page (*Time zone of Dolibarr*) shows it, and
+`adolibarr.status` gives it with its remedy. Nothing stops: orders, payments and invoices go on as over an active connection.
 
-What it changes: [the day of an order](export.md#the-day-of-an-order) and [the day of a credit note](export.md#money-in-the-ledger).
+aFina checks a connection when it is saved, on "Test connection" (`afina:connection:test`), and when its config file changes;
+there is no check on a schedule. A connection made before this setting becomes `degraded` at its next check. Saving the time
+zone in the manager checks at once, and the connection is active again when nothing else is wrong.
+
+What it changes: [the day of an order](export.md#the-day-of-an-order) and [the day of a payment or credit note](export.md#money-in-the-ledger).
 
 ## Minimisation policy
 
