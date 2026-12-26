@@ -2,8 +2,8 @@
 
 namespace Elcreator\aDolibarr\Orders;
 
-use Carbon\Carbon;
 use Elcreator\aDolibarr\Sync\ProductIdentity;
+use Elcreator\aDolibarr\Support\DolibarrDay;
 use Elcreator\aDolibarr\Sync\SyncFailure;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Commerce\OrderLine;
@@ -58,8 +58,11 @@ final class OrderLineBuilder
         return "evo:{$scope->site}:order:{$orderId}";
     }
 
-    /** @throws SyncFailure */
-    public function build(OrderSnapshot $order, int $socid, string $paymentMethod): DolibarrOrderDraft
+    /**
+     * @param string|null $day the order's day (Y-m-d) at the shop, see OrderDays; null takes it in the website's zone of today
+     * @throws SyncFailure
+     */
+    public function build(OrderSnapshot $order, int $socid, string $paymentMethod, ?string $day = null): DolibarrOrderDraft
     {
         $details = OrderDetails::fromSnapshot($order);
         $details = $this->details === null ? $details : $details->overlay($this->details->read($order));
@@ -126,7 +129,8 @@ final class OrderLineBuilder
 
         $header = array_filter([
             'socid' => $socid,
-            'date' => Carbon::parse($order->createdAt)->getTimestamp(),
+            // Dolibarr keeps the day this time falls on in the zone of its server.
+            'date' => DolibarrDay::timeFor($day ?? OrderDays::of($order->createdAt), $this->settings->dolibarrZone),
             'ref_client' => $reference,
             'ref_ext' => self::refExt($this->scope, $order->localId),
             'mode_reglement_id' => $typeKey === null ? null : (int) $this->mapped(self::PAYMENT_METHOD, $typeKey, 'UNMAPPED_PAYMENT_METHOD'),

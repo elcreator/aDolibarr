@@ -393,11 +393,12 @@ function adolibarrRecordedCreate(): array
 
 /**
  * The recorded create body with the ranks sent since D07: count + 1 onwards instead of the
- * recorded 1..count, which Dolibarr stored shifted (see `order-export-readback`).
+ * recorded 1..count, which Dolibarr stored shifted (see `order-export-readback`), and 12:00 UTC of the order's day
+ * instead of its time (since TZ02).
  */
 function adolibarrExpectedCreate(): array
 {
-    $body = adolibarrRecordedCreate();
+    $body = ['date' => 1796558400] + adolibarrRecordedCreate();
 
     foreach ($body['lines'] as $i => $line) {
         $body['lines'][$i]['rang'] = count($body['lines']) + 1 + $i;

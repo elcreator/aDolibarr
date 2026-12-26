@@ -5,6 +5,7 @@ namespace Elcreator\aDolibarr\Orders;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\Dolibarr\Sqlfilter;
+use Elcreator\aDolibarr\Invoices\InvoiceFacts;
 use Elcreator\aDolibarr\Reconciliation\OrderFields;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\CustomerSync;
@@ -68,6 +69,7 @@ final class OrderExporter
         private SyncScope $scope,
         private OrderExportSettings $settings,
         private ?OrderReconciliation $reconciliation = null,
+        private OrderDays $days = new OrderDays(),
     ) {
     }
 
@@ -106,7 +108,8 @@ final class OrderExporter
             }
 
             $this->checkCurrency($order);
-            $draft = $this->builder->build($order, $this->customers->resolve($this->customer($order), self::country($order)), $paymentMethod);
+            $draft = $this->builder->build($order, $this->customers->resolve($this->customer($order), self::country($order)), $paymentMethod,
+                $this->days->keep($this->scope, $orderId, $order->createdAt));
             $created = $this->create($orderId, $draft);
             $binding = $this->references->attach(new ReferenceBinding($local, (string) $created['id'], [
                 'ref_ext' => $draft->refExt(),
@@ -153,6 +156,7 @@ final class OrderExporter
 
         $state = $this->settings->autoValidate ? 'validated' : 'created';
         $binding = $this->references->attach(new ReferenceBinding($local, (string) $id, ['state' => $state, 'ref' => (string) ($remote['ref'] ?? ''), 'verified' => true] + $meta));
+        $this->days->seen($this->scope, $orderId, (string) $id, InvoiceFacts::date($remote['date'] ?? null));
         $unverified = $binding->metadata['unverified'] ?? [];
         $this->reconciliation?->exported($binding, $remote);
 

@@ -4,7 +4,9 @@ namespace Elcreator\aDolibarr\Invoices;
 
 use Carbon\Carbon;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
+use Elcreator\aDolibarr\Orders\OrderDays;
 use Elcreator\aDolibarr\Orders\OrderExporter;
+use Elcreator\aDolibarr\Support\DolibarrDay;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
@@ -34,8 +36,10 @@ final class MoneyReporter
     /**
      * @param \Closure(string $orderId): ?array{source: string, total: Money} $shop the shop order; null when it cannot be read
      * @param bool|null $daily whether aFina takes a day; null asks it
+     * @param string|null $zone the time zone Dolibarr works in; null when the connection names none
      */
-    public function __construct(private ExternalMoneyLedger $ledger, private ExternalReferenceRepository $references, private \Closure $shop, private ?bool $daily = null)
+    public function __construct(private ExternalMoneyLedger $ledger, private ExternalReferenceRepository $references, private \Closure $shop, private ?bool $daily = null,
+        private ?string $zone = null)
     {
     }
 
@@ -81,22 +85,32 @@ final class MoneyReporter
         }
 
         $daily = $this->daily ?? self::takesDay();
+        $keeps = DB::getSchemaBuilder()->hasColumns(self::TABLE, ['occurred_on', 'day_zone', 'day_zone_from']);
         $begins = null;
 
         foreach ($movements as [$kind, $remoteId, $amount, $date, $method]) {
-            $day = $daily ? self::day($date) : null;
+            $cash = $kind === ExternalMovement::PAYMENT;
+            $own = $this->key($scope, $facts) + ['kind' => $kind, 'remote_id' => $remoteId];
+            // The connection says where Dolibarr works now; once it does not any more, the zone kept with the row stays.
+            $zone = $this->zone ?? ($keeps ? DB::table(self::TABLE)->where($own)->value('day_zone') : null);
+            // A credit note has only a day, whatever form Dolibarr gives it in; a payment may have a real time.
+            $shown = $cash ? self::day($date) : DolibarrDay::told($date, $zone);
+            $day = $daily ? $shown : null;
 
-            // Finance refuses a payment from the future. Held only here: for withdraw() Dolibarr does list it.
-            if ($day !== null && !SiteDay::hasBegun($day)) {
+            // Finance refuses a payment from the future. Held only here: for withdraw() Dolibarr does list it. A credit note
+            // moves no money and is not held.
+            if ($cash && $day !== null && !SiteDay::hasBegun($day)) {
                 $begins = min($begins ?? SiteDay::at($day), SiteDay::at($day));
                 continue;
             }
 
             // An aFina before 0.1.87 has no parameter `occurredOn`.
             $named = ['allocationId' => $facts->id, 'methodCode' => $method] + ($day === null ? ['occurredAt' => self::time($date)] : ['occurredOn' => $day]);
-            $this->quietly(function () use ($scope, $facts, $candidates, $kind, $remoteId, $amount, $named) {
+            $kept = $keeps ? ['occurred_on' => $shown, 'day_zone' => $zone, 'day_zone_from' => $zone === null ? null : OrderDays::RECORDED] : [];
+            $this->quietly(function () use ($scope, $facts, $candidates, $kind, $remoteId, $amount, $named, $own, $kept) {
                 // Noted first: withdrawing what the ledger never took is harmless there.
-                DB::table(self::TABLE)->insertOrIgnore($this->key($scope, $facts) + ['kind' => $kind, 'remote_id' => $remoteId, 'created_at' => Carbon::now()]);
+                DB::table(self::TABLE)->insertOrIgnore($own + $kept + ['created_at' => Carbon::now()]);
+                $kept === [] || DB::table(self::TABLE)->where($own)->update($kept);
                 $this->ledger->observe(new ExternalMovement(self::SOURCE, $scope->connectionId, $scope->environment, '', $kind, $remoteId,
                     new Money($amount, (string) $facts->currency), $candidates, ...$named));
             });

@@ -19,6 +19,7 @@ use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
+use Elcreator\aDolibarr\Support\DolibarrDay;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\Connection;
@@ -103,6 +104,8 @@ final class Operations
             'connection' => $this->connectionView($connection) + [
                 'key_source' => ($connection->config()['api_key_env'] ?? '') !== '' ? 'environment' : 'stored',
                 'site' => SyncScope::forConnection($connection, $this->config())->site,
+                // Null: not set, see docs/configuration.md#time-zone-of-dolibarr.
+                'time_zone' => DolibarrDay::zone($connection->config()),
             ],
             'dolibarr' => $this->health($connection),
             'consumer' => [

@@ -28,7 +28,7 @@ final class InvoiceReader
     }
 
     /**
-     * @return array{socid: ?string, billed: ?bool, invoices: ?list<string>} invoices: the ids of the invoices linked to the
+     * @return array{socid: ?string, billed: ?bool, date: ?string, invoices: ?list<string>} invoices: the ids of the invoices linked to the
      *         order, null when the answer does not list linked objects
      * @throws DolibarrException
      */
@@ -40,6 +40,7 @@ final class InvoiceReader
         return [
             'socid' => is_scalar($order['socid'] ?? null) ? (string) $order['socid'] : null,
             'billed' => is_numeric($order['billed'] ?? null) ? (int) $order['billed'] === 1 : null,
+            'date' => InvoiceFacts::date($order['date'] ?? $order['date_commande'] ?? null),
             'invoices' => is_array($linked) ? array_values(array_unique(array_map('strval', array_values((array) ($linked['facture'] ?? []))))) : null,
         ];
     }
@@ -155,7 +156,7 @@ final class InvoiceReader
 
                 if (!isset($known[$last])) {
                     $known[$last] = true;
-                    $progress['notes'][] = array_intersect_key($row, array_flip(['id', 'ref', 'status', 'statut', 'total_ttc', 'date']));
+                    $progress['notes'][] = array_intersect_key($row, array_flip(['id', 'ref', 'status', 'statut', 'total_ttc', 'date', 'datef']));
                 }
 
                 $after = $last;

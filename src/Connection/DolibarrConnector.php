@@ -6,6 +6,7 @@ use Elcreator\aDolibarr\aDolibarrServiceProvider;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\KernelSupport;
+use Elcreator\aDolibarr\Support\DolibarrDay;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionInterface;
@@ -15,6 +16,7 @@ use Elcreator\aFina\Connectors\ConnectorManifest;
 use Elcreator\aFina\Connectors\MappingCheck;
 use Elcreator\aFina\Connectors\MappingCheckFailed;
 use Elcreator\aFina\Connectors\MappingValueValidator;
+use Illuminate\Container\Container;
 use Illuminate\Http\Client\Factory;
 
 final class DolibarrConnector implements ConnectorInterface, MappingValueValidator
@@ -56,6 +58,7 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
                 $field('label', 'string'),
                 $field('base_url', 'string', true, ['pattern' => self::URL_PATTERN] + $help('base_url')),
                 $field('api_path', 'string', false, $help('api_path')),
+                $field(DolibarrDay::FIELD, 'string', false, $help(DolibarrDay::FIELD)),
                 $field('verify_tls', 'bool', false, ['default' => true]),
                 $field('allow_http', 'bool'),
                 $field('timeout', 'int'),
@@ -77,16 +80,23 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
      */
     public static function validateSettings(array $fields, string $environment): array
     {
+        $errors = [];
+        $zone = trim((string) ($fields[DolibarrDay::FIELD] ?? ''));
+
+        if ($zone !== '' && !DolibarrDay::isZone($zone)) {
+            $errors[DolibarrDay::FIELD] = 'Enter the name of a time zone, such as Europe/Bratislava or America/Chicago; an offset such as +02:00 is none.';
+        }
+
         try {
             ConnectionSettings::fromArray($fields);
         } catch (DolibarrException $e) {
             // Only the address can be refused there; the numbers are clamped.
             $http = stripos(trim((string) ($fields['base_url'] ?? '')), 'http://') === 0;
 
-            return ['base_url' => $e->getMessage() . ($http ? ' Plain http:// needs "Allow plain HTTP".' : '')];
+            $errors['base_url'] = $e->getMessage() . ($http ? ' Plain http:// needs "Allow plain HTTP".' : '');
         }
 
-        return [];
+        return $errors;
     }
 
     public function capabilities(ConnectionInterface $connection): array
@@ -113,7 +123,16 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
                 'replace' => ['missing' => implode(', ', $kernel->missing())]], ...$report->steps], $report->version, $report->features, $report->durationMs);
         }
 
-        return $report->toArray();
+        $answer = $report->toArray();
+
+        if (DolibarrDay::zone($config) === null) {
+            // Nothing is broken, so the connection stays active; the message shows it in the manager.
+            $answer['steps'][] = ['id' => DolibarrDay::FIELD, 'status' => 'info', 'code' => 'TIME_ZONE_NOT_SET', 'message_key' => 'aDolibarr::global.health_time_zone', 'replace' => []];
+            $app = Container::getInstance();
+            $answer += $answer['status'] === 'active' && $app->bound('translator') ? ['message' => (string) $app->make('translator')->get('aDolibarr::global.health_time_zone')] : [];
+        }
+
+        return $answer;
     }
 
     /** aFina K28: the mapping value check of the manager form and the mapping tools. */
