@@ -137,7 +137,7 @@ class aDolibarrServiceProvider extends ServiceProvider
         // Whether the time zone of each Dolibarr is set, on aFina's readiness page.
         if (interface_exists(SetupCheck::class)) {
             $check = static function (SetupChecks $checks, Container $app): void {
-                $checks->get(TimeZoneCheck::KEY) === null && $checks->add(new TimeZoneCheck($app->make(ConnectionRepository::class)));
+                $checks->get(TimeZoneCheck::KEY) === null && $checks->add(new TimeZoneCheck(static fn () => $app->make(ConnectionRepository::class)));
             };
 
             if ($this->app->resolved(SetupChecks::class)) {

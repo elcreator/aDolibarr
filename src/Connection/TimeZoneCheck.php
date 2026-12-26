@@ -16,7 +16,8 @@ final class TimeZoneCheck implements SetupCheck
 {
     public const KEY = 'adolibarr_time_zone';
 
-    public function __construct(private ConnectionRepository $connections)
+    /** @param \Closure(): ConnectionRepository $connections asked for in a run, where aFina shows a failure as unknown */
+    public function __construct(private \Closure $connections)
     {
     }
 
@@ -32,12 +33,12 @@ final class TimeZoneCheck implements SetupCheck
 
     public function scopes(): array
     {
-        return array_map(SetupScope::connection(...), $this->connections->list(DolibarrConnector::ID));
+        return array_map(SetupScope::connection(...), ($this->connections)()->list(DolibarrConnector::ID));
     }
 
     public function run(SetupScope $scope): SetupResult
     {
-        $connection = $this->connections->get($scope->connectionId);
+        $connection = ($this->connections)()->get($scope->connectionId);
 
         if ($connection->status() === 'disabled') {
             return SetupResult::inapplicable('aFina::setup.none_disabled');

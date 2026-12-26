@@ -691,3 +691,19 @@ it('keeps the zone of Dolibarr with a payment, and works before its own migratio
     $migration->up();
     expect(DB::getSchemaBuilder()->hasColumns(MoneyReporter::TABLE, ['occurred_on', 'day_zone', 'day_zone_from']))->toBeTrue();
 });
+
+it('takes the time zone from the connection, and the day of an older order from the shop', function () {
+    adolibarrNeedsSiteDays();
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    adolibarrNote($this->dolibarr, adolibarrMidnight('2026-12-06', 'Pacific/Auckland'));
+    $this->dolibarr->orders['2']['date'] = adolibarrMidnight('2026-12-06', 'Pacific/Auckland');
+    $shop = new AdolibarrFakeShop();
+    $shop->orders['1001'] = adolibarrOrder();
+    $access = new OrderAccess(new SyncScope(ADOLIBARR_INV_CONN, 'live'), OrderExportSettings::forConnection([], ['time_zone' => 'Pacific/Auckland']),
+        fn () => adolibarrClient($this->dolibarr->http()), static fn () => $shop);
+    InvoiceTracer::make($access, $this->app, ['invoices' => ['report_money' => true]])->trace('1001');
+
+    expect(DB::table(MoneyReporter::TABLE)->first())->occurred_on->toBe('2026-12-06')->day_zone->toBe('Pacific/Auckland')
+        ->and(($this->money)()->occurred_on)->toBe('2026-12-06')
+        ->and(DB::table('adolibarr_order_days')->first())->order_on->toBe('2026-12-06')->day_zone->toBe('Europe/Bratislava')->day_zone_from->toBe('assumed');
+});
