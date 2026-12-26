@@ -5,6 +5,8 @@ namespace Elcreator\aDolibarr;
 use Elcreator\aDolibarr\Capabilities\DolibarrCapabilities;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Connection\Liveness;
+use Elcreator\aDolibarr\Connection\TimeZoneCheck;
+use Elcreator\aDolibarr\Console\OrderDaysCommand;
 use Elcreator\aDolibarr\Console\RecheckCommand;
 use Elcreator\aDolibarr\Invoices\InvoiceReviews;
 use Elcreator\aDolibarr\Invoices\InvoiceStore;
@@ -36,6 +38,8 @@ use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Reconciliation\ReconciliationSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Setup\SetupCheck;
+use Elcreator\aFina\Setup\SetupChecks;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Client\Factory;
@@ -128,6 +132,19 @@ class aDolibarrServiceProvider extends ServiceProvider
             $compare($this->app->make(ReconciliationSources::class), $this->app);
         } else {
             $this->app->afterResolving(ReconciliationSources::class, $compare);
+        }
+
+        // Whether the time zone of each Dolibarr is set, on aFina's readiness page.
+        if (interface_exists(SetupCheck::class)) {
+            $check = static function (SetupChecks $checks, Container $app): void {
+                $checks->get(TimeZoneCheck::KEY) === null && $checks->add(new TimeZoneCheck(static fn () => $app->make(ConnectionRepository::class)));
+            };
+
+            if ($this->app->resolved(SetupChecks::class)) {
+                $check($this->app->make(SetupChecks::class), $this->app);
+            } else {
+                $this->app->afterResolving(SetupChecks::class, $check);
+            }
         }
 
         // The source of money adopted from Dolibarr invoices. Registered with the reports off too: a person may still
@@ -250,7 +267,7 @@ class aDolibarrServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->commands([RecheckCommand::class]);
+        $this->commands([RecheckCommand::class, OrderDaysCommand::class]);
         $minutes = (int) $this->app['config']->get('cms.settings.' . self::NAME . '.recheck.interval_minutes', 15);
 
         if ($minutes > 0 && class_exists(Schedules::class)) {

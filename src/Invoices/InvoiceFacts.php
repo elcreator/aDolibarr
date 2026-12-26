@@ -107,7 +107,7 @@ final readonly class InvoiceFacts
 
             $credited = $credited === false ? false : ($credited ?? 0) + abs($amount);
             $creditRows[] = ['id' => (string) $note['id'], 'ref' => self::text($note['ref'] ?? null, 128), 'amount_minor' => abs($amount),
-                'date' => self::date($note['date'] ?? null)];
+                'date' => self::date($note['date'] ?? $note['datef'] ?? null)];
         }
 
         $credited = $creditNotes === null || $credited === false ? null : ($credited ?? 0);
@@ -211,8 +211,11 @@ final readonly class InvoiceFacts
         }
     }
 
-    /** Dolibarr gives dates as Unix timestamps; they are kept as UTC times, never cut to a day here. */
-    private static function date(mixed $value): ?string
+    /**
+     * Dolibarr gives dates as Unix timestamps; they are kept as UTC times, never cut to a day here. That of an order, an
+     * invoice, a payment or a credit note is a day all the same: DolibarrDay::told() says which.
+     */
+    public static function date(mixed $value): ?string
     {
         return match (true) {
             is_int($value) || is_string($value) && ctype_digit($value) => gmdate('Y-m-d\TH:i:s\Z', (int) $value),

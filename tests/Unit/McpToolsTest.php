@@ -125,9 +125,10 @@ it('reports the connection, a live Dolibarr check with the access per domain, th
     $status = adolibarrMcpCall(Tools\StatusTool::class, $this->args);
 
     expect($status['data']['connection'])->toBe(['id' => $this->connection->id(), 'environment' => 'live', 'account' => 'shop', 'status' => 'active',
-        'has_credentials' => true, 'key_source' => 'stored', 'site' => 'default'])
+        'has_credentials' => true, 'key_source' => 'stored', 'site' => 'default', 'time_zone' => null])
         ->and($status['data']['dolibarr'])->toMatchArray(['status' => 'error', 'reachable' => true, 'version' => '20.0.4'])
         ->and($status['data']['dolibarr']['api'])->toBe(['status' => 'ok', 'code' => null, 'remedy' => null])
+        ->and($status['data']['dolibarr']['time_zone_missing'])->toMatchArray(['status' => 'warn', 'code' => 'TIME_ZONE_NOT_SET'])->remedy->toContain('Enter the time zone')
         ->and($status['data']['dolibarr']['access']['customer'])->toBe(['status' => 'fail', 'code' => 'PERMISSION_DENIED', 'remedy' => 'The API user has no right for this resource.'])
         ->and($status['data']['dolibarr']['access']['product']['status'])->toBe('ok')
         ->and($status['data']['consumer'])->toBe(['id' => $this->consumer, 'registered' => true,

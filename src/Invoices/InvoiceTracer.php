@@ -5,6 +5,7 @@ namespace Elcreator\aDolibarr\Invoices;
 use Carbon\Carbon;
 use Elcreator\aDolibarr\Connection\DolibarrConnector;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
+use Elcreator\aDolibarr\Orders\OrderDays;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
@@ -69,6 +70,7 @@ final class InvoiceTracer
     /**
      * @param \Closure(string $environment, string $source, string $orderId): ?string $issuer the service aFina gave the
      *        order's documents to, null when none is assigned
+     * @param \Closure(string $orderId): ?string|null $created the shop's time of an order, null when it cannot be read
      */
     public function __construct(
         private SyncScope $scope,
@@ -81,6 +83,7 @@ final class InvoiceTracer
         private ?bool $detaches = null,
         private ?MoneyReporter $money = null,
         private ?UnlinkedMoney $unlinkedMoney = null,
+        private ?\Closure $created = null,
     ) {
         // aFina before 0.1.84 cannot end a binding: the binding is only marked unlinked there.
         $this->detaches ??= method_exists($this->references, 'detach');
@@ -99,19 +102,21 @@ final class InvoiceTracer
             try {
                 $order = $access->shop()->get($orderId);
 
-                return ['source' => $order->source, 'total' => $order->total];
+                return ['source' => $order->source, 'total' => $order->total, 'created_at' => $order->createdAt];
             } catch (\Throwable) {
                 return null;
             }
         };
         $money = ($invoices['report_money'] ?? false) === true && MoneyReporter::supported()
-            ? new MoneyReporter($app->make(ExternalMoneyLedger::class), $app->make(ExternalReferenceRepository::class), $shop) : null;
+            ? new MoneyReporter($app->make(ExternalMoneyLedger::class), $app->make(ExternalReferenceRepository::class), $shop,
+                zone: $access->settings->dolibarrZone) : null;
         // Resolved only when an invoice was unlinked.
         $unlinked = UnlinkedMoney::supported() ? new UnlinkedMoney(static fn () => $app->make(ExternalMoneyLedger::class), $shop) : null;
 
         return new self($access->scope, new InvoiceReader($access->client(), $app->bound(PostingReader::class) ? $app->make(PostingReader::class) : null),
             $app->make(ExternalReferenceRepository::class), new InvoiceStore(), self::issuer($app),
-            max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)), money: $money, unlinkedMoney: $unlinked);
+            max(1, (int) ($invoices['interval_hours'] ?? 24)), max(1, (int) ($invoices['stale_days'] ?? 7)), money: $money, unlinkedMoney: $unlinked,
+            created: static fn (string $orderId): ?string => $shop($orderId)['created_at'] ?? null);
     }
 
     /**
@@ -203,6 +208,7 @@ final class InvoiceTracer
             throw $e;
         }
 
+        (new OrderDays())->seen($this->scope, $orderId, $export->externalId, $remote['date'], $this->created === null ? null : fn (): ?string => ($this->created)($orderId));
         $previous = $this->store->trace($connection, $environment, $orderId);
         $known = $this->store->links($connection, $environment, $orderId);
         $manual = array_map(static fn (object $row) => (string) $row->invoice_id, array_filter($known, static fn (object $row) => $row->link === 'manual'));

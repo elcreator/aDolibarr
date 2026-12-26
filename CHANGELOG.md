@@ -10,7 +10,9 @@ Changes since 0.1.10. The number in brackets is the pull request.
 ### Upgrade notes
 
 - Update aFina first. aDolibarr now needs aFina 0.1.81 or newer (#23). aFina 0.1.84 or newer is needed to detach an invoice that Dolibarr unlinked, and to find every old export (#27). aFina 0.1.86 or newer, with its migrations run, is needed to settle the money of such an invoice in aFina.
-- Run `php artisan migrate`: aDolibarr now has database tables of its own (#24).
+- Run `php artisan migrate`: aDolibarr now has database tables of its own (#24). Stop queue workers during the update, so that none sends or reports a day the old way.
+- Set the new connection field `time_zone` to the time zone your Dolibarr server works in. Until then the connection is `degraded`: a connection you already have becomes so at its next check, such as "Test connection". Orders, payments and invoices go on as before. The check names the reason, and it clears once the time zone is saved and the connection is checked. See [Time zone of Dolibarr](docs/configuration.md#time-zone-of-dolibarr).
+- With `invoices.report_money` on and aFina 0.1.87 or newer, a payment date that Dolibarr gives as a number is now a day in that time zone. Set `time_zone` before the first run. Each payment already counted with another day opens an `EXTERNAL_MONEY_CASH_REDATED` review for a person. A payment with the same day opens none, and the day in Finance never changes by itself. See [Money in the ledger](docs/export.md#money-in-the-ledger).
 - The site needs its `schedule:run` cron line. The new command `adolibarr:recheck` runs every 15 minutes and reads exported orders and their invoices again (#23, #24).
 - The first runs read the orders exported earlier, a part in each run, and open a review for every order that was changed in Dolibarr. To start later, set `recheck.interval_minutes` to `0` (#23).
 - New settings under `recheck` (#23) and `invoices` (#24) work with their defaults. See [Configuration](docs/configuration.md).
@@ -29,11 +31,14 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - Gift cards used to pay are booked by their treatment: the part a single-purpose card paid is not taxed again, a promotional card is a discount, and a card of unknown treatment holds the export until a person decides. aDolibarr books nothing for expired cards.
 - aFina's capability overview shows what aDolibarr can do with a Dolibarr connection (#26).
 - The payments and credit notes on the invoices of an order can count for the order in aFina. This is off: switch on `invoices.report_money` only where customers pay into Dolibarr directly. It needs aFina 0.1.82 or newer and `php artisan migrate`. See [Money in the ledger](docs/export.md#money-in-the-ledger).
+- The command `adolibarr:order-days` lists exported orders whose day in Dolibarr is not their day in the shop. It changes nothing.
 
 ### Changed
 
+- An order has the same day in Dolibarr as in the shop. Before, an order placed near midnight could get the day before or after. Orders exported earlier are not changed: `adolibarr:order-days` lists them.
+- With `invoices.report_money` on and aFina 0.1.87 or newer, a credit note is reported with the day Dolibarr shows. Before, a website west of Dolibarr recorded the day before. No review opens for a credit note already counted: it keeps its day, and the right one is noted beside it.
 - Before an order is validated, every line is compared with what was sent: product, quantity, price, VAT rate and code, discount, NPR flag and net amount. A difference names the line and the field (#22).
-- With `invoices.report_money` on and aFina 0.1.87 or newer, its migrations run, the day of a payment is reported as a day. Before, a website west of UTC recorded the day before. A payment dated on a day that has not begun on the website waits for it, without a review.
+- With `invoices.report_money` on and aFina 0.1.87 or newer, its migrations run, the day of a payment is reported as a day, whatever form Dolibarr gives it in. Before, a website west of UTC recorded the day before. A payment dated on a day that has not begun on the website waits for it, without a review.
 - Payments that aFina 0.1.87 recorded a day early on such a website are not changed silently. For each one already counted, aFina opens an `EXTERNAL_MONEY_CASH_REDATED` review that names both days, and Finance keeps the day it has. A payment that still waits in a review takes the right day, with an event in its history. See [Money in the ledger](docs/export.md#money-in-the-ledger).
 - A cancelled shop order cancels its Dolibarr order only when that still has the exported customer and lines and was not changed. Otherwise a person decides, or the cancellation is tried again (#23).
 

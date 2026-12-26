@@ -19,6 +19,7 @@ use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Reconciliation\OrderReconciliation;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
+use Elcreator\aDolibarr\Support\DolibarrDay;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Connections\Connection;
@@ -103,6 +104,8 @@ final class Operations
             'connection' => $this->connectionView($connection) + [
                 'key_source' => ($connection->config()['api_key_env'] ?? '') !== '' ? 'environment' : 'stored',
                 'site' => SyncScope::forConnection($connection, $this->config())->site,
+                // Null: not set, see docs/configuration.md#time-zone-of-dolibarr.
+                'time_zone' => DolibarrDay::zone($connection->config()),
             ],
             'dolibarr' => $this->health($connection),
             'consumer' => [
@@ -439,6 +442,7 @@ final class Operations
         $status = null;
         $access = [];
         $settings = null;
+        $zone = null;
 
         foreach ((array) ($report['steps'] ?? []) as $step) {
             $view = ['status' => (string) $step['status'], 'code' => $step['code'] ?? null, 'remedy' => self::remedy($step['code'] ?? null)];
@@ -447,6 +451,8 @@ final class Operations
                 $settings = $view;
             } elseif ($step['id'] === 'status') {
                 $status = $view;
+            } elseif ($step['id'] === DolibarrDay::FIELD) {
+                $zone = ['remedy' => Remedy::text('aDolibarr::global.health_time_zone')] + $view;
             } elseif (str_starts_with((string) $step['id'], 'probe:')) {
                 $domain = (string) ($step['replace']['domain'] ?? explode(':', (string) $step['id'])[1]);
                 // A domain fails when any of its probes fails.
@@ -460,6 +466,8 @@ final class Operations
             'version' => $report['dolibarr_version'] ?? null,
             'features' => array_filter((array) ($report['features'] ?? []), 'is_bool'),
             'settings' => $settings,
+            // Null when the time zone of Dolibarr is set.
+            'time_zone_missing' => $zone,
             'api' => $status,
             'access' => $access,
             'duration_ms' => (int) ($report['duration_ms'] ?? 0),

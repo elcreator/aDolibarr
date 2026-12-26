@@ -6,6 +6,7 @@ use Elcreator\aDolibarr\aDolibarrServiceProvider;
 use Elcreator\aDolibarr\Dolibarr\DolibarrClient;
 use Elcreator\aDolibarr\Dolibarr\DolibarrException;
 use Elcreator\aDolibarr\KernelSupport;
+use Elcreator\aDolibarr\Support\DolibarrDay;
 use Elcreator\aDolibarr\Sync\MappingValueCheck;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionInterface;
@@ -56,6 +57,7 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
                 $field('label', 'string'),
                 $field('base_url', 'string', true, ['pattern' => self::URL_PATTERN] + $help('base_url')),
                 $field('api_path', 'string', false, $help('api_path')),
+                $field(DolibarrDay::FIELD, 'string', false, $help(DolibarrDay::FIELD)),
                 $field('verify_tls', 'bool', false, ['default' => true]),
                 $field('allow_http', 'bool'),
                 $field('timeout', 'int'),
@@ -77,16 +79,23 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
      */
     public static function validateSettings(array $fields, string $environment): array
     {
+        $errors = [];
+        $zone = trim((string) ($fields[DolibarrDay::FIELD] ?? ''));
+
+        if ($zone !== '' && !DolibarrDay::isZone($zone)) {
+            $errors[DolibarrDay::FIELD] = 'Enter the name of a time zone, such as Europe/Bratislava or America/Chicago; an offset such as +02:00 is none.';
+        }
+
         try {
             ConnectionSettings::fromArray($fields);
         } catch (DolibarrException $e) {
             // Only the address can be refused there; the numbers are clamped.
             $http = stripos(trim((string) ($fields['base_url'] ?? '')), 'http://') === 0;
 
-            return ['base_url' => $e->getMessage() . ($http ? ' Plain http:// needs "Allow plain HTTP".' : '')];
+            $errors['base_url'] = $e->getMessage() . ($http ? ' Plain http:// needs "Allow plain HTTP".' : '');
         }
 
-        return [];
+        return $errors;
     }
 
     public function capabilities(ConnectionInterface $connection): array
@@ -106,6 +115,12 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
 
         $report = (new HealthCheck($this->http, $this->budgetSeconds))->run($config, $this->apiKey($connection), $domains, $this->clientDefaults);
         $kernel = $this->kernel ?? new KernelSupport();
+
+        if (DolibarrDay::zone($config) === null) {
+            // A warning degrades the connection and stops nothing. First, as aFina cuts a long message at its end.
+            $report = new HealthReport([['id' => DolibarrDay::FIELD, 'status' => 'warn', 'code' => 'TIME_ZONE_NOT_SET', 'message_key' => 'aDolibarr::global.health_time_zone',
+                'replace' => []], ...$report->steps], $report->version, $report->features, $report->durationMs);
+        }
 
         if (!$kernel->supported()) {
             // Dolibarr may answer, but without the kernel APIs nothing is exported.

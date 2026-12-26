@@ -20,6 +20,7 @@ and runs "Test connection" after a change.
 | `api_path` | REST path, `/api/index.php` by default. |
 | `api_key` | Dolibarr API key of a dedicated API user. Stored encrypted with the connection. |
 | `api_key_env` | Alternative to `api_key`: the name of an environment variable that holds the key. |
+| `time_zone` | The time zone the Dolibarr server works in. See [Time zone of Dolibarr](#time-zone-of-dolibarr). |
 | `timeout`, `connect_timeout`, `read_retries`, `verify_tls` | Client limits, defaults in `config/aDolibarr.php`. |
 | `site` | Shop identifier inside `ref_ext` values (`evo:<site>:order:<id>`), `default` unless set. |
 | `sales_order`, `tax`, `currency`, `stock` | Optional per-connection override of the same config sections. |
@@ -33,6 +34,27 @@ and the kernel runs as before. Registration needs the kernel tables; on a fresh 
 Orders are read from the order source aFina binds as `OrderProviderInterface` (sCommerce through aFina's
 adapter); without one a delivery fails with `ORDER_SOURCE_MISSING` until a source is installed and the
 delivery is redelivered.
+
+## Time zone of Dolibarr
+
+Dolibarr keeps only the day of an order, an invoice or a credit note. It cuts that day in the time zone of its server, and
+its API does not name that zone. Enter it as `time_zone` of the connection: an IANA name such as `Europe/Bratislava` or
+`America/Chicago`. An offset such as `+02:00` and a short name such as `CET` are refused. Ask whoever runs the Dolibarr
+server: it is normally PHP's `date.timezone` there, and it may differ from the time zone of the website.
+
+The setting belongs to the connection, since each Dolibarr may run elsewhere. The config file has no default for it, and
+the time zone of the website is never used in its place.
+
+While it is not set, aDolibarr reads the days as right for a server between UTC-11 and UTC+12. For a server further east,
+such as one in New Zealand in summer, they may be wrong by a day. The connection is then `degraded`: "Test connection" names
+the missing time zone, also beside other problems, aFina's readiness page (*Time zone of Dolibarr*) shows it, and
+`adolibarr.status` gives it with its remedy. Nothing stops: orders, payments and invoices go on as over an active connection.
+
+aFina checks a connection when it is saved, on "Test connection" (`afina:connection:test`), and when its config file changes;
+there is no check on a schedule. A connection made before this setting becomes `degraded` at its next check. Saving the time
+zone in the manager checks at once, and the connection is active again when nothing else is wrong.
+
+What it changes: [the day of an order](export.md#the-day-of-an-order) and [the day of a payment or credit note](export.md#money-in-the-ledger).
 
 ## Minimisation policy
 
@@ -126,6 +148,7 @@ changed environment variable also needs a restart of the process that reads it.
 | `api_key_env` | Connection (site config, console, agent tool; not in the manager form) | string | Name of an environment variable that holds the API key. |
 | `allow_http` | Connection (manager, console, site config) | bool, `false` | Permits plain http. Demos only. |
 | `api_path` | Connection; default `client.api_path` | string, `/api/index.php` | Dolibarr REST path. |
+| `time_zone` | Connection (manager, console, site config, agent tool) | string, empty | IANA name of the time zone Dolibarr works in, such as `America/Chicago`. It has no default in the config file. See [Time zone of Dolibarr](#time-zone-of-dolibarr). |
 | `verify_tls` | Connection; default `client.verify_tls` | bool, `true` | Verify the TLS certificate. |
 | `timeout` | Connection; default `client.timeout` | int seconds, `20` | Request timeout. |
 | `connect_timeout` | Connection; default `client.connect_timeout` | int seconds, `5` | Connect timeout. |

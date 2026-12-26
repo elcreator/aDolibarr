@@ -52,6 +52,28 @@ it; [completed exports](#completed-exports) are also compared on a schedule. In 
 without) and `matches()`, which is true only without conflicts and unconfirmed fields. It is null for
 a reference without a stored baseline: nothing can be said then.
 
+## The day of an order
+
+Dolibarr keeps only the day of an order. aDolibarr sends 11:30 UTC of the day the order has at the shop, in the EVO setting
+*Site timezone*, so an order of 1 January 00:30 is of 1 January in Dolibarr too. When 11:30 UTC is another day in the
+[time zone of Dolibarr](configuration.md#time-zone-of-dolibarr), noon there is sent. It is the only date aDolibarr sends.
+
+The day and its time zone are kept in `adolibarr_order_days` before the order is sent. An export that is tried again sends the
+same day, also after the website moved to another time zone.
+
+Versions up to 0.1.10 sent the time of the order, and Dolibarr cut the day in the time zone of its server: an order placed near
+midnight may have the day before or after. aDolibarr changes no such order. This lists them from what was read so far, without
+a request:
+
+```sh
+php artisan adolibarr:order-days main
+```
+
+An older order appears once its [invoices are followed](#invoices-and-payments), so `invoices.trace` must be on. Its day is
+taken in the present time zone of the website and marked as assumed. Correct the date in Dolibarr where it matters; the order
+leaves the list when it is read again (`php artisan adolibarr:recheck main --order=1001` reads it at once). An order whose
+date was changed in Dolibarr on purpose is listed too.
+
 ## Customer
 
 A shop customer becomes one Dolibarr thirdparty, created with the first exported order: name, email, phone and
@@ -466,7 +488,23 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 - Dolibarr gives a payment's time in the time zone of its server, which it does not name, so only the day is kept. With
   aFina 0.1.87 or later, its migrations run, it is reported as a day (`occurredOn`), so aFina records the day Dolibarr shows
   whatever the time zone of the website (the EVO setting *Site timezone*). An older aFina is told midnight UTC of that day
-  and compares days in UTC. A date with its time and `Z`, such as a credit note's, stays a time.
+  and compares days in UTC. A payment date that comes
+  as a number (a Unix time) is a day too, taken as that of a credit note below. Dolibarr 20.0 gives a text, so this form was not
+  recorded.
+- A number is read as the midnight of Dolibarr's server while the connection names no time zone. A
+  number that holds a later time of the day, at or after 12:00 UTC, then gives the next day, and a payment of today waits until
+  tomorrow. Enter the time zone to get the right day.
+- A credit note has only a day. Dolibarr gives it as the midnight of its server, and aDolibarr turns it into the day in the
+  [time zone of the connection](configuration.md#time-zone-of-dolibarr); without one, into the day that is right for a server
+  between UTC-11 and UTC+12. With aFina 0.1.87 or later it is reported as that day. An older aFina is told the same time as
+  before. No answer with a credit note has been recorded yet, so its form is assumed from the Dolibarr 20.0 source; a Unix time, a
+  day, and a day with a time are all read. Any other form is reported without a day.
+- A credit note dated ahead is reported at once: it moves no money.
+- aDolibarr keeps the day, and the time zone Dolibarr worked in, with its own row of each reported payment and credit note.
+  aFina cannot be told that zone yet and keeps the website's with the movement; the day is the same.
+- Earlier versions reported the midnight of Dolibarr as a time, so aFina has the day before for a credit note on a website west of
+  Dolibarr. The next reading reports the right day. No review opens for it: a credit note that counts already keeps its day, with
+  the other one noted beside it and a `redated` event. One that still waits for a person takes the right day, and its review counts as a new one.
 - With such an aFina, a payment dated on a day that has not begun on the website is not reported yet, and no review opens. The
   order is read again once the day has begun. A payment reported before and then dated ahead keeps what aFina counted.
 - Earlier versions reported midnight UTC to aFina 0.1.87 too, which took it for the day before on a website west of UTC.
@@ -474,6 +512,9 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
   `EXTERNAL_MONEY_CASH_REDATED` opens with both days, and its day in Finance stays. A payment that still waits for a person
   takes the right day, with a `redated` event, and its review counts as a new one. Payments recorded east of UTC, in UTC or
   before that aFina migration have the right day, and nothing opens for them.
+- The same holds for a payment whose date came as a number, which earlier versions reported as a time, and for one whose day
+  changes once the time zone of Dolibarr is entered: each one counted with another day opens that review, one with the same
+  day opens none, and the day in Finance never changes by itself.
 - The candidates are the orders bound to the invoice, each with its shop total as what it owes. An invoice is reported
   only when every order Dolibarr lists for it is bound, so the money of a consolidated invoice is never taken for its
   first order alone. While Dolibarr does not say which orders it lists, nothing is reported. With two orders bound, a

@@ -2,6 +2,8 @@
 
 namespace Elcreator\aDolibarr\Orders;
 
+use Elcreator\aDolibarr\Support\DolibarrDay;
+
 /** Sales order export settings of one connection (`sales_order`, `tax`, `currency`, `stock` config sections). */
 final readonly class OrderExportSettings
 {
@@ -45,6 +47,8 @@ final readonly class OrderExportSettings
         public array $refundedStatuses = [6],
         public string $singlePurposeLabel = 'Single-purpose gift card, taxed when sold (EVO)',
         public string $promotionalLabel = 'Promotional gift card (EVO)',
+        // The time zone Dolibarr works in (connection field `time_zone`); null when not set.
+        public ?string $dolibarrZone = null,
     ) {
         $allowed = [
             'unmapped_line' => [$unmappedLine, ['fail', 'free_text']],
@@ -66,7 +70,7 @@ final readonly class OrderExportSettings
     }
 
     /** @param array<string, mixed> $config `cms.settings.aDolibarr` or a connection's override of it */
-    public static function fromConfig(array $config): self
+    public static function fromConfig(array $config, ?string $dolibarrZone = null): self
     {
         $order = (array) ($config['sales_order'] ?? []);
         $tax = (array) ($config['tax'] ?? []);
@@ -99,6 +103,7 @@ final readonly class OrderExportSettings
             array_values(array_map('intval', (array) ($order['refunded_statuses'] ?? $defaults->refundedStatuses))),
             (string) ($order['single_purpose_label'] ?? $defaults->singlePurposeLabel),
             (string) ($order['promotional_label'] ?? $defaults->promotionalLabel),
+            $dolibarrZone,
         );
     }
 
@@ -108,7 +113,8 @@ final readonly class OrderExportSettings
      */
     public static function forConnection(array $config, array $connectionConfig): self
     {
-        return self::fromConfig(array_replace_recursive($config, array_intersect_key($connectionConfig, array_flip(['sales_order', 'tax', 'currency', 'stock']))));
+        return self::fromConfig(array_replace_recursive($config, array_intersect_key($connectionConfig, array_flip(['sales_order', 'tax', 'currency', 'stock']))),
+            DolibarrDay::zone($connectionConfig));
     }
 
     /** Whether an order with these source statuses is cancelled and fully refunded, so its Dolibarr order is cancelled. */

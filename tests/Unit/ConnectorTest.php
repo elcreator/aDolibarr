@@ -88,7 +88,7 @@ it('does not depend on aSync', function () {
 
 it('tests a stored connection with the decrypted key', function () {
     $repo = new ConnectionRepository(new Crypt(Crypt::generateKey()));
-    $connection = $repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'active', ['base_url' => 'https://erp.example.test']));
+    $connection = $repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'active', ['base_url' => 'https://erp.example.test', 'time_zone' => 'America/Chicago']));
     $repo->replaceCredentials($connection->id(), 0, ['api_key' => ADOLIBARR_TEST_KEY]);
 
     $http = adolibarrHttp(adolibarrHealthRoutes());
@@ -102,7 +102,7 @@ it('tests a stored connection with the decrypted key', function () {
 it('reads a config-declared key from the environment and reports a missing one', function () {
     $repo = new ConnectionRepository(new Crypt(Crypt::generateKey()));
     $connection = $repo->upsert(new ConnectionChange('dolibarr', 'erp', 'live', 'acme', 'active', [
-        'base_url' => 'https://erp.example.test', 'api_key_env' => 'ADOLIBARR_TEST_KEY_ENV',
+        'base_url' => 'https://erp.example.test', 'api_key_env' => 'ADOLIBARR_TEST_KEY_ENV', 'time_zone' => 'America/Chicago',
     ]));
 
     putenv('ADOLIBARR_TEST_KEY_ENV');
