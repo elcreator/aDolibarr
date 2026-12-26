@@ -488,7 +488,11 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
 - Dolibarr gives a payment's time in the time zone of its server, which it does not name, so only the day is kept. With
   aFina 0.1.87 or later, its migrations run, it is reported as a day (`occurredOn`), so aFina records the day Dolibarr shows
   whatever the time zone of the website (the EVO setting *Site timezone*). An older aFina is told midnight UTC of that day
-  and compares days in UTC. A payment date with its time and `Z` stays a time.
+  and compares days in UTC. A payment date that comes
+  as a number (a Unix time) is a day too, taken as that of a credit note below. Dolibarr 20.0 gives a text, so this form was not
+  recorded.
+- A number is read as the midnight of Dolibarr's server while the connection names no time zone. For a server west of UTC, a
+  number that holds a later time of the day, such as noon, then gives the next day: enter the time zone.
 - A credit note has only a day. Dolibarr gives it as the midnight of its server, and aDolibarr turns it into the day in the
   [time zone of the connection](configuration.md#time-zone-of-dolibarr); without one, into the day that is right for a server
   between UTC-11 and UTC+12. With aFina 0.1.87 or later it is reported as that day. An older aFina is told the same time as
@@ -507,6 +511,9 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
   `EXTERNAL_MONEY_CASH_REDATED` opens with both days, and its day in Finance stays. A payment that still waits for a person
   takes the right day, with a `redated` event, and its review counts as a new one. Payments recorded east of UTC, in UTC or
   before that aFina migration have the right day, and nothing opens for them.
+- The same holds for a payment whose date came as a number, which earlier versions reported as a time, and for one whose day
+  changes once the time zone of Dolibarr is entered: each one counted with another day opens that review, one with the same
+  day opens none, and the day in Finance never changes by itself.
 - The candidates are the orders bound to the invoice, each with its shop total as what it owes. An invoice is reported
   only when every order Dolibarr lists for it is bound, so the money of a consolidated invoice is never taken for its
   first order alone. While Dolibarr does not say which orders it lists, nothing is reported. With two orders bound, a

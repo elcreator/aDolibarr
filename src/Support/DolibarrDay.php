@@ -5,7 +5,7 @@ namespace Elcreator\aDolibarr\Support;
 /**
  * Calendar days in the time zone Dolibarr works in. Dolibarr keeps only the day of an order, an invoice or a credit
  * note, and its API gives it as the midnight of that day in the zone of its server, which the API does not name. The
- * connection field `time_zone` names it.
+ * connection field `time_zone` names it. The date of a payment is taken for a day in the same way.
  */
 final class DolibarrDay
 {
@@ -31,7 +31,7 @@ final class DolibarrDay
     }
 
     /**
-     * The day (Y-m-d) of a date-only field of Dolibarr.
+     * The day (Y-m-d) of a date of Dolibarr that stands for a day.
      *
      * @param string|null $date a UTC time ending in `Z`, or a day as Dolibarr writes it, with or without a time
      * @param string|null $zone where Dolibarr works; null: not known, and the day is right for servers from UTC-11 to UTC+12

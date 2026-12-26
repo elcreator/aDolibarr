@@ -439,15 +439,6 @@ it('reports the day of a payment as that day in every time zone of the website',
     'UTC' => ['UTC', '2026-12-22 10:00:00'],
 ]);
 
-it('keeps a real time a time', function () {
-    adolibarrNeedsSiteDays();
-    // 02:30 UTC is still the evening before in New York.
-    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', '2026-12-22T02:30:00Z');
-    ($this->tracer)()->trace('1001');
-
-    expect(($this->money)())->occurred_on->toBe('2026-12-21')->occurred_at->toStartWith('2026-12-22 02:30:00');
-});
-
 it('holds a day that has not begun on the website, without a review, and reads the invoice again when it begins', function (string $zone, string $before, string $begins) {
     adolibarrNeedsSiteDays();
     ($this->paidOn)($zone, $before, '2026-12-23');
@@ -706,4 +697,62 @@ it('takes the time zone from the connection, and the day of an older order from 
     expect(DB::table(MoneyReporter::TABLE)->first())->occurred_on->toBe('2026-12-06')->day_zone->toBe('Pacific/Auckland')
         ->and(($this->money)()->occurred_on)->toBe('2026-12-06')
         ->and(DB::table('adolibarr_order_days')->first())->order_on->toBe('2026-12-06')->day_zone->toBe('Europe/Bratislava')->day_zone_from->toBe('assumed');
+});
+
+it('takes a payment date that arrives as a number for the day Dolibarr shows', function (string $site, string $server, ?string $named, bool $text) {
+    adolibarrNeedsSiteDays();
+    $date = adolibarrMidnight('2026-12-20', $server);
+    ($this->paidOn)($site, '2026-12-22 15:00:00', $text ? (string) $date : $date);
+    ($this->tracer)(zone: $named)->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-20')
+        ->and(DB::table(MoneyReporter::TABLE)->first())->occurred_on->toBe('2026-12-20')->day_zone->toBe($named);
+
+    // Read again, also after the website moved, it is the same day.
+    [$events, $payments] = [($this->events)(), DB::table('afina_payments')->get()->all()];
+    AdolibarrTestCore::$config['site_timezone'] = 'Pacific/Honolulu';
+    ($this->tracer)(zone: $named)->trace('1001');
+    expect(($this->events)())->toBe($events)->and(($this->money)()->code)->toBeNull()
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($payments);
+})->with([
+    'website west of Dolibarr' => ['America/Los_Angeles', 'Europe/Bratislava', null, false],
+    'website west of Dolibarr, zone set' => ['America/Los_Angeles', 'Europe/Bratislava', 'Europe/Bratislava', true],
+    'website east of Dolibarr' => ['Europe/Bratislava', 'America/Chicago', null, true],
+    'website east of Dolibarr, zone set' => ['Europe/Bratislava', 'America/Chicago', 'America/Chicago', false],
+    'Dolibarr in Auckland, zone set' => ['America/Los_Angeles', 'Pacific/Auckland', 'Pacific/Auckland', false],
+]);
+
+it('takes the day of a payment with a time of day from the time zone of Dolibarr', function () {
+    adolibarrNeedsSiteDays();
+    // Noon in Chicago is 18:00 UTC: only the zone tells the day.
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', adolibarrMidnight('2026-12-20', 'America/Chicago') + 43200);
+    ($this->tracer)(zone: 'America/Chicago')->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-20');
+});
+
+it('asks a person once about a counted payment whose number was taken for another day, and changes no day in Finance', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', adolibarrMidnight('2026-12-20', 'UTC'));
+    ($this->tracer)(daily: false)->trace('1001');
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-19');
+    $payments = DB::table('afina_payments')->get()->all();
+
+    ($this->tracer)()->trace('1001');
+    expect(($this->money)())->code->toBe('EXTERNAL_MONEY_CASH_REDATED')->occurred_on->toBe('2026-12-19')->reported_on->toBe('2026-12-20')
+        ->and(DB::table('afina_payments')->get()->all())->toEqual($payments);
+
+    $events = ($this->events)();
+    ($this->tracer)()->trace('1001');
+    expect(($this->events)())->toBe($events);
+});
+
+it('opens no review for a counted payment whose number was taken for the same day', function () {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', adolibarrMidnight('2026-12-20', 'Europe/Bratislava'));
+    ($this->tracer)(daily: false)->trace('1001');
+    $events = ($this->events)();
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->code->toBeNull()->occurred_on->toBe('2026-12-20')->and(($this->events)())->toBe($events);
 });

@@ -213,7 +213,7 @@ final readonly class InvoiceFacts
 
     /**
      * Dolibarr gives dates as Unix timestamps; they are kept as UTC times, never cut to a day here. That of an order, an
-     * invoice or a credit note is a day all the same: DolibarrDay::told() says which.
+     * invoice, a payment or a credit note is a day all the same: DolibarrDay::told() says which.
      */
     public static function date(mixed $value): ?string
     {
