@@ -65,6 +65,8 @@ it('sends a time that Dolibarr cuts to the day of the order at the shop', functi
     '1 January 00:30 in New York' => ['America/New_York', '2027-01-01T05:30:00.000Z', '2027-01-01', 'America/Los_Angeles', null],
     '31 December 23:30 in New York' => ['America/New_York', '2027-01-01T04:30:00.000Z', '2026-12-31', 'Europe/Bratislava', null],
     '1 January 00:30 in Auckland' => ['Pacific/Auckland', '2026-12-31T11:30:00.000Z', '2027-01-01', 'UTC', null],
+    'Dolibarr at UTC+12, zone not set' => ['Europe/Bratislava', '2026-12-31T23:30:00.000Z', '2027-01-01', 'Pacific/Tarawa', null],
+    'Dolibarr at UTC-11, zone not set' => ['Europe/Bratislava', '2026-12-31T23:30:00.000Z', '2027-01-01', 'Pacific/Pago_Pago', null],
     'Dolibarr in Auckland' => ['Europe/Bratislava', '2026-12-31T23:30:00.000Z', '2027-01-01', 'Pacific/Auckland', 'Pacific/Auckland'],
     'Dolibarr in Chicago' => ['America/Los_Angeles', '2027-01-01T07:30:00.000Z', '2026-12-31', 'America/Chicago', 'America/Chicago'],
     'the repeated hour, first' => ['Europe/Bratislava', '2026-10-25T00:30:00.000Z', '2026-10-25', 'UTC', null],

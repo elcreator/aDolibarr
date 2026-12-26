@@ -53,15 +53,16 @@ final class DolibarrDay
         return $zone === null ? gmdate('Y-m-d', $time->getTimestamp() + 43200) : $time->setTimezone(new \DateTimeZone($zone))->format('Y-m-d');
     }
 
-    /** The Unix time to send for a day: 12:00 UTC, or noon where Dolibarr works when 12:00 UTC is another day there. */
+    /** The Unix time to send for a day: 11:30 UTC, or noon where Dolibarr works when 11:30 UTC is another day there. */
     public static function timeFor(string $day, ?string $zone): int
     {
-        $noon = new \DateTimeImmutable($day . ' 12:00:00', new \DateTimeZone('UTC'));
+        // Only from 11:00 to before 12:00 UTC is it the same day from UTC-11 to UTC+12; 12:00 is the next day at UTC+12.
+        $time = new \DateTimeImmutable($day . ' 11:30:00', new \DateTimeZone('UTC'));
 
-        if ($zone !== null && $noon->setTimezone(new \DateTimeZone($zone))->format('Y-m-d') !== $day) {
-            $noon = new \DateTimeImmutable($day . ' 12:00:00', new \DateTimeZone($zone));
+        if ($zone !== null && $time->setTimezone(new \DateTimeZone($zone))->format('Y-m-d') !== $day) {
+            $time = new \DateTimeImmutable($day . ' 12:00:00', new \DateTimeZone($zone));
         }
 
-        return $noon->getTimestamp();
+        return $time->getTimestamp();
     }
 }

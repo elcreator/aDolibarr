@@ -54,8 +54,8 @@ a reference without a stored baseline: nothing can be said then.
 
 ## The day of an order
 
-Dolibarr keeps only the day of an order. aDolibarr sends 12:00 UTC of the day the order has at the shop, in the EVO setting
-*Site timezone*, so an order of 1 January 00:30 is of 1 January in Dolibarr too. When 12:00 UTC is another day in the
+Dolibarr keeps only the day of an order. aDolibarr sends 11:30 UTC of the day the order has at the shop, in the EVO setting
+*Site timezone*, so an order of 1 January 00:30 is of 1 January in Dolibarr too. When 11:30 UTC is another day in the
 [time zone of Dolibarr](configuration.md#time-zone-of-dolibarr), noon there is sent. It is the only date aDolibarr sends.
 
 The day and its time zone are kept in `adolibarr_order_days` before the order is sent. An export that is tried again sends the
