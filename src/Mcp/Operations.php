@@ -467,7 +467,7 @@ final class Operations
             'features' => array_filter((array) ($report['features'] ?? []), 'is_bool'),
             'settings' => $settings,
             // Null when the time zone of Dolibarr is set.
-            'time_zone' => $zone,
+            'time_zone_missing' => $zone,
             'api' => $status,
             'access' => $access,
             'duration_ms' => (int) ($report['duration_ms'] ?? 0),

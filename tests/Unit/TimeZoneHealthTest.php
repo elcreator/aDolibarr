@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../mcp.php';
 
 use Carbon\Carbon;
+use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -81,5 +82,7 @@ it('exports an order over a degraded connection as over an active one', function
 
     expect($worker->run()->succeeded)->toBe(1, (string) DB::table('afina_deliveries')->value('last_error'))
         ->and($dolibarr->creates)->toBe(1)
-        ->and($this->app->make(ConnectionRepository::class)->get($id)->status())->toBe('degraded');
+        ->and($this->app->make(ConnectionRepository::class)->get($id)->status())->toBe('degraded')
+        // The way to the invoices and payments of the order.
+        ->and(OrderAccess::of($id, $this->app, [])->scope->connectionId)->toBe($id);
 });

@@ -731,6 +731,15 @@ it('takes the day of a payment with a time of day from the time zone of Dolibarr
     expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-20');
 });
 
+// Documented in docs/export.md: without the zone a number is read as the midnight of the server.
+it('takes a number at or after 12:00 UTC for the next day while the time zone is not set', function (string $time, string $day) {
+    adolibarrNeedsSiteDays();
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', (new DateTimeImmutable("2026-12-20 {$time}", new DateTimeZone('UTC')))->getTimestamp());
+    ($this->tracer)()->trace('1001');
+
+    expect(($this->money)())->occurred_on->toBe($day);
+})->with([['11:59:59', '2026-12-20'], ['12:00:00', '2026-12-21']]);
+
 it('asks a person once about a counted payment whose number was taken for another day, and changes no day in Finance', function () {
     adolibarrNeedsSiteDays();
     ($this->paidOn)('America/New_York', '2026-12-22 15:00:00', adolibarrMidnight('2026-12-20', 'UTC'));

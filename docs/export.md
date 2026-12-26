@@ -491,8 +491,9 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
   and compares days in UTC. A payment date that comes
   as a number (a Unix time) is a day too, taken as that of a credit note below. Dolibarr 20.0 gives a text, so this form was not
   recorded.
-- A number is read as the midnight of Dolibarr's server while the connection names no time zone. For a server west of UTC, a
-  number that holds a later time of the day, such as noon, then gives the next day: enter the time zone.
+- A number is read as the midnight of Dolibarr's server while the connection names no time zone. A
+  number that holds a later time of the day, at or after 12:00 UTC, then gives the next day, and a payment of today waits until
+  tomorrow. Enter the time zone to get the right day.
 - A credit note has only a day. Dolibarr gives it as the midnight of its server, and aDolibarr turns it into the day in the
   [time zone of the connection](configuration.md#time-zone-of-dolibarr); without one, into the day that is right for a server
   between UTC-11 and UTC+12. With aFina 0.1.87 or later it is reported as that day. An older aFina is told the same time as
