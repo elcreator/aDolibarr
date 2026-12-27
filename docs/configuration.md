@@ -21,7 +21,7 @@ and runs "Test connection" after a change.
 | `api_key` | Dolibarr API key of a dedicated API user. Stored encrypted with the connection. |
 | `api_key_env` | Alternative to `api_key`: the name of an environment variable that holds the key. |
 | `time_zone` | The time zone the Dolibarr server works in. See [Time zone of Dolibarr](#time-zone-of-dolibarr). |
-| `timeout`, `connect_timeout`, `read_retries`, `verify_tls` | Client limits, defaults in `config/aDolibarr.php`. |
+| `timeout`, `connect_timeout`, `read_retries`, `verify_tls` | Client limits. The form starts with the defaults of `config/aDolibarr.php` (20 s, 5 s, 2 retries, on) and saves what it shows; a later change of the config file does not change a saved value. |
 | `site` | Shop identifier inside `ref_ext` values (`evo:<site>:order:<id>`), `default` unless set. |
 | `sales_order`, `tax`, `currency`, `stock` | Optional per-connection override of the same config sections. |
 
@@ -38,7 +38,7 @@ delivery is redelivered.
 ## Time zone of Dolibarr
 
 Dolibarr keeps only the day of an order, an invoice or a credit note. It cuts that day in the time zone of its server, and
-its API does not name that zone. Enter it as `time_zone` of the connection: an IANA name such as `Europe/Bratislava` or
+its API does not name that zone. Choose it as `time_zone` of the connection from the list in the form; elsewhere enter an IANA name such as `Europe/Bratislava` or
 `America/Chicago`. An offset such as `+02:00` and a short name such as `CET` are refused. Ask whoever runs the Dolibarr
 server: it is normally PHP's `date.timezone` there, and it may differ from the time zone of the website.
 

@@ -19,7 +19,7 @@ return [
     'field_api_key' => 'API key',
     'field_account_help' => 'A short name for this Dolibarr, such as main: letters, digits, dots, dashes or underscores. It cannot be changed later.',
     'field_base_url_help' => 'The address you open Dolibarr at, starting with https:// and without /api.',
-    'field_api_path_help' => 'Leave empty for /api/index.php.',
+    'field_api_path_help' => 'Where the REST API is, after the address above.',
     'field_time_zone' => 'Time zone of Dolibarr',
     'field_time_zone_help' => 'The time zone the Dolibarr server works in, such as Europe/Bratislava or America/Chicago. It may differ from the time zone of this website. Dolibarr sends days without it.',
     'field_api_key_help' => 'From the card of the API user in Dolibarr. The REST API module must be enabled there.',

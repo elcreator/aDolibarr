@@ -53,6 +53,12 @@ final class ConnectionSettings
         );
     }
 
+    /** What applies where a connection names nothing; the address is only a stand-in. */
+    public static function defaults(array $client): self
+    {
+        return self::fromArray(['base_url' => 'https://dolibarr.invalid'], $client);
+    }
+
     public function with(?int $timeout = null, ?int $connectTimeout = null, ?int $readRetries = null): self
     {
         return new self(
