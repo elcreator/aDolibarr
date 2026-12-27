@@ -84,9 +84,9 @@ class aDolibarrServiceProvider extends ServiceProvider
         });
 
         // The manifest is trusted code, registered once whenever the kernel registry appears.
-        $register = static function (ConnectorRegistry $registry): void {
+        $register = function (ConnectorRegistry $registry): void {
             if (!$registry->has(DolibarrConnector::ID)) {
-                $registry->register(DolibarrConnector::manifest());
+                $registry->register(DolibarrConnector::manifest((array) $this->app['config']->get('cms.settings.' . self::NAME . '.client', [])));
             }
         };
 

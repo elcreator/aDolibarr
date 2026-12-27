@@ -34,6 +34,25 @@ it('requires the API key and starts with the TLS check on', function () {
         ->and($this->schema->field('verify_tls')->default)->toBeTrue();
 })->skip(!property_exists(ConnectorManifest::class, 'accountPattern'), 'Needs aFina 0.1.72.');
 
+it('offers the time zones as a list and leaves the choice open', function () {
+    $zone = $this->schema->field('time_zone');
+
+    expect($zone->type)->toBe('enum')->and($zone->required)->toBeFalse()->and($zone->default)->toBeNull()
+        ->and($zone->options)->toBe(DateTimeZone::listIdentifiers());
+});
+
+it('starts with the limits that apply, those of the config file when it names others', function () {
+    $defaults = static fn (array $client) => array_map(
+        static fn (string $key) => ConnectorConnectionSource::schemaOf(DolibarrConnector::manifest($client))->field($key)->default,
+        ['api_path', 'timeout', 'connect_timeout', 'read_retries', 'verify_tls'],
+    );
+
+    expect($defaults([]))->toBe(['/api/index.php', 20, 5, 2, true])
+        ->and($defaults((require dirname(__DIR__, 2) . '/config/aDolibarr.php')['client']))->toBe(['/api/index.php', 20, 5, 2, true])
+        // As the client reads them: 99 retries are 5.
+        ->and($defaults(['api_path' => 'rest', 'timeout' => '30', 'read_retries' => 99, 'verify_tls' => false]))->toBe(['/rest', 30, 5, 5, false]);
+});
+
 it('has an English text for every field and its help', function () {
     $lang = require dirname(__DIR__, 2) . '/lang/en/global.php';
 

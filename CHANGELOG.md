@@ -35,6 +35,8 @@ Changes since 0.1.10. The number in brackets is the pull request.
 
 ### Changed
 
+- The time zone of Dolibarr is chosen from a list in the connection form instead of typed.
+- The connection form shows the API path, timeouts and retries that apply (`/api/index.php`, 20 s, 5 s, 2 retries, or those of your config file) instead of empty optional fields. Saving the form stores what it shows. A connection without values of its own keeps following the config file until then.
 - An order has the same day in Dolibarr as in the shop. Before, an order placed near midnight could get the day before or after. Orders exported earlier are not changed: `adolibarr:order-days` lists them.
 - With `invoices.report_money` on and aFina 0.1.87 or newer, a credit note is reported with the day Dolibarr shows. Before, a website west of Dolibarr recorded the day before. No review opens for a credit note already counted: it keeps its day, and the right one is noted beside it.
 - Before an order is validated, every line is compared with what was sent: product, quantity, price, VAT rate and code, discount, NPR flag and net amount. A difference names the line and the field (#22).

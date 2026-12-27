@@ -36,8 +36,10 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
     ) {
     }
 
-    public static function manifest(): ConnectorManifest
+    /** @param array<string, mixed> $client `cms.settings.aDolibarr.client`: what applies while a connection names no value of its own */
+    public static function manifest(array $client = []): ConnectorManifest
     {
+        $defaults = ConnectionSettings::defaults($client);
         $field = static fn (string $key, string $type, bool $required = false, array $more = []): array => $more + [
             'key' => $key, 'type' => $type, 'label' => 'aDolibarr::global.field_' . $key, 'required' => $required,
         ];
@@ -56,13 +58,13 @@ final class DolibarrConnector implements ConnectorInterface, MappingValueValidat
             publicSettings: [
                 $field('label', 'string'),
                 $field('base_url', 'string', true, ['pattern' => self::URL_PATTERN] + $help('base_url')),
-                $field('api_path', 'string', false, $help('api_path')),
-                $field(DolibarrDay::FIELD, 'string', false, $help(DolibarrDay::FIELD)),
-                $field('verify_tls', 'bool', false, ['default' => true]),
+                $field('api_path', 'string', false, ['default' => $defaults->apiPath] + $help('api_path')),
+                $field(DolibarrDay::FIELD, 'select', false, ['options' => \DateTimeZone::listIdentifiers()] + $help(DolibarrDay::FIELD)),
+                $field('verify_tls', 'bool', false, ['default' => $defaults->verifyTls]),
                 $field('allow_http', 'bool'),
-                $field('timeout', 'int'),
-                $field('connect_timeout', 'int'),
-                $field('read_retries', 'int'),
+                $field('timeout', 'int', false, ['default' => $defaults->timeout]),
+                $field('connect_timeout', 'int', false, ['default' => $defaults->connectTimeout]),
+                $field('read_retries', 'int', false, ['default' => $defaults->readRetries]),
             ],
             secretSettings: [$field('api_key', 'string', true, $help('api_key'))],
             operations: [],
