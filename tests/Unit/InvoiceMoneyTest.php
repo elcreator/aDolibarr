@@ -827,6 +827,18 @@ it('holds a new day of a payment aFina has until it begins in the zone kept with
     expect(($this->money)()->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
 })->with(['Dolibarr moved' => ['America/Chicago'], 'zone cleared' => [null]]);
 
+it('holds a new day of a payment kept without a zone until it has begun wherever aFina may take it', function (?string $server, string $begins) {
+    adolibarrNeedsDayZone();
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)()->trace('1001');
+    DB::table(ExternalMoneyLedger::TABLE)->update(['day_zone' => null]);
+    // The 23rd has begun in Bratislava only.
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 23:30:00', '2026-12-23');
+    $trace = ($this->tracer)(zone: $server)->trace('1001');
+
+    expect(($this->money)()->occurred_on)->toBe('2026-12-22')->and(substr((string) $trace->next_check_at, 0, 19))->toBe($begins);
+})->with(['no zone of Dolibarr' => [null, '2026-12-23 00:00:00'], 'Dolibarr in Chicago' => ['America/Chicago', '2026-12-23 06:00:00']]);
+
 it('holds a payment aFina has with another zone until the day has begun in both', function () {
     adolibarrNeedsDayZone();
     ($this->paidOn)('America/Los_Angeles', '2026-12-22 15:00:00', '2026-12-22');

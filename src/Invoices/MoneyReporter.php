@@ -141,8 +141,10 @@ final class MoneyReporter
             return SiteDay::at($day, $zone);
         }
 
-        // A movement aFina has already keeps its zone. One that does not tell it: the later begin fits Dolibarr's and the website's.
-        return property_exists($known, 'dayZone') ? SiteDay::at($day, $known->dayZone) : max(SiteDay::at($day, $zone), SiteDay::at($day));
+        // A movement aFina has already keeps its zone. Without one aFina takes the day in UTC or in the zone named now: the latest begin fits all.
+        $kept = $known->dayZone ?? null;
+
+        return $kept !== null ? SiteDay::at($day, $kept) : max(SiteDay::at($day, $zone), SiteDay::at($day), SiteDay::at($day, 'UTC'));
     }
 
     private function withdraw(SyncScope $scope, InvoiceFacts $facts): void
