@@ -13,6 +13,7 @@ use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Invoices\MoneyReporter;
 use Elcreator\aDolibarr\Orders\ADolibarrSubscriber;
+use Elcreator\aDolibarr\Orders\OrderDays;
 use Elcreator\aDolibarr\Orders\OrderDetailsReader;
 use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderLineBuilder;
@@ -38,6 +39,7 @@ use Elcreator\aFina\Reconciliation\ReconciliationQueries;
 use Elcreator\aFina\Reconciliation\ReconciliationSources;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Setup\PackageSetup;
 use Elcreator\aFina\Setup\SetupCheck;
 use Elcreator\aFina\Setup\SetupChecks;
 use EvolutionCMS\ServiceProvider;
@@ -138,6 +140,11 @@ class aDolibarrServiceProvider extends ServiceProvider
         if (interface_exists(SetupCheck::class)) {
             $check = static function (SetupChecks $checks, Container $app): void {
                 $checks->get(TimeZoneCheck::KEY) === null && $checks->add(new TimeZoneCheck(static fn () => $app->make(ConnectionRepository::class)));
+
+                // The zone orders are dated in, which aFina compares with that of the business. Not that of the Dolibarr server.
+                if (property_exists(PackageSetup::class, 'booksZone') && !in_array(DolibarrConnector::ID, $checks->describedProviders(), true)) {
+                    $checks->describe(DolibarrConnector::ID, static fn (): PackageSetup => new PackageSetup(booksZone: OrderDays::zone()));
+                }
             };
 
             if ($this->app->resolved(SetupChecks::class)) {

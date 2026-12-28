@@ -21,6 +21,7 @@ use Elcreator\aFina\Security\Crypt;
 use Elcreator\aFina\Setup\SetupChecks;
 use Elcreator\aFina\Setup\SetupScope;
 use Elcreator\aFina\Setup\SetupStatus;
+use Elcreator\aFina\Support\BusinessZone;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -128,7 +129,7 @@ it('lists an older order that has another day in Dolibarr, and changes nothing t
         ->and(array_unique($dolibarr->requests))->toBe(['orders/2', 'orders/3', 'orders/4']);
 
     $out = ($this->list)();
-    expect($out)->toContain('order 1001 is of 2027-01-01 in the shop (time zone assumed) and of 2026-12-31 in Dolibarr (id 2)')
+    expect($out)->toContain('order 1001 is of 2027-01-01 in Europe/Bratislava (time zone assumed) and of 2026-12-31 in Dolibarr (id 2)')
         ->toContain('1 orders have another day')->toContain('the time zone of Dolibarr is not set')->not->toContain('order 1002');
 
     // Corrected in Dolibarr and read again, it leaves the list.
@@ -167,4 +168,102 @@ it('shows on the readiness page whether the time zone of Dolibarr is set', funct
 
     $named = ($this->connection)(['time_zone' => 'America/Chicago'], 'texas');
     expect($check->run(SetupScope::connection($named)))->status->toBe(SetupStatus::PASSED)->params->toBe(['zone' => 'America/Chicago']);
+});
+
+/** Exports order 1001 placed at a time, with a Dolibarr that names its zone; gives the time sent. */
+function adolibarrExportPlaced(string $createdAt, string $dolibarrZone): int
+{
+    $sent = null;
+    $dolibarr = new AdolibarrFakeDolibarr();
+    $dolibarr->intercept = static function (string $path, \Illuminate\Http\Client\Request $request) use (&$sent) {
+        $sent ??= $request->method() === 'POST' ? $request->data()['date'] ?? null : null;
+
+        return null;
+    };
+    $stack = adolibarrOrderStack($dolibarr);
+    (function () use ($dolibarrZone) {
+        $this->settings = OrderExportSettings::forConnection([], ['time_zone' => $dolibarrZone]);
+    })->bindTo($stack->builder, $stack->builder::class)();
+    $stack->shop->orders['1001'] = new OrderSnapshot(...(['createdAt' => $createdAt] + get_object_vars(adolibarrOrder())));
+    expect($stack->subscriber->handle(adolibarrView(adolibarrCapture(), $stack->subscriber->id()))->kind)->toBe('succeeded');
+
+    return (int) $sent;
+}
+
+function adolibarrDayIn(int $time, string $zone): string
+{
+    return (new DateTimeImmutable("@{$time}"))->setTimezone(new DateTimeZone($zone))->format('Y-m-d');
+}
+
+it('dates a new order in the time zone of the business, with the website and Dolibarr elsewhere', function (string $createdAt, string $day) {
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    adolibarrBusinessZone('America/Los_Angeles');
+    $sent = adolibarrExportPlaced($createdAt, 'America/Chicago');
+
+    expect(adolibarrDayIn($sent, 'America/Chicago'))->toBe($day)
+        ->and(($this->row)())->order_on->toBe($day)->day_zone->toBe('America/Los_Angeles')->day_zone_from->toBe('recorded');
+})->with([
+    // 1 January in Bratislava and Chicago already.
+    '31 December 23:30 of the business' => ['2027-01-01T07:30:00.000Z', '2026-12-31'],
+    '1 January 00:30 of the business' => ['2027-01-01T08:30:00.000Z', '2027-01-01'],
+    '1 January 00:30 of the website' => ['2026-12-31T23:30:00.000Z', '2026-12-31'],
+    'the repeated hour, first' => ['2026-11-01T08:30:00.000Z', '2026-11-01'],
+    'the repeated hour, second' => ['2026-11-01T09:30:00.000Z', '2026-11-01'],
+]);
+
+it('dates an order at the website as before while the business has no time zone', function () {
+    class_exists(BusinessZone::class) && adolibarrBusinessZone(null);
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    $sent = adolibarrExportPlaced('2026-12-31T23:30:00.000Z', 'America/Chicago');
+
+    expect(gmdate('Y-m-d H:i', $sent))->toBe('2027-01-01 11:30')
+        ->and(($this->row)())->order_on->toBe('2027-01-01')->day_zone->toBe('Europe/Bratislava')->day_zone_from->toBe('recorded');
+});
+
+it('sends an order that was prepared with the same day after the settings changed, and a new one with another', function () {
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    adolibarrBusinessZone('America/Los_Angeles');
+    $days = new OrderDays();
+    expect($days->keep($this->scope, '1001', '2027-01-01T07:30:00.000Z'))->toBe('2026-12-31');
+
+    foreach (['Pacific/Auckland', null] as $zone) {
+        adolibarrBusinessZone($zone);
+        AdolibarrTestCore::$config['site_timezone'] = 'America/New_York';
+        expect($days->keep($this->scope, '1001', '2027-01-01T07:30:00.000Z'))->toBe('2026-12-31')
+            ->and(($this->row)())->day_zone->toBe('America/Los_Angeles');
+    }
+
+    expect($days->keep($this->scope, '1002', '2027-01-01T07:30:00.000Z'))->toBe('2027-01-01');
+});
+
+it('takes an order sent before days were kept at the website, not at the business', function () {
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    adolibarrBusinessZone('America/Los_Angeles');
+    (new OrderDays())->seen($this->scope, '1001', '2', '2027-01-01T00:00:00Z', static fn (): string => '2027-01-01T07:30:00.000Z');
+
+    expect(($this->row)())->order_on->toBe('2027-01-01')->day_zone->toBe('Europe/Bratislava')->day_zone_from->toBe('assumed');
+});
+
+it('follows no setting while the day cannot be kept', function () {
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    adolibarrBusinessZone('America/Los_Angeles');
+    DB::getSchemaBuilder()->drop(OrderDays::TABLE);
+
+    expect((new OrderDays())->keep($this->scope, '1001', '2027-01-01T07:30:00.000Z'))->toBe('2027-01-01')->and(OrderDays::zone())->toBe('Europe/Bratislava');
+});
+
+it('tells the setup check the time zone orders are dated in, not that of Dolibarr', function () {
+    AdolibarrTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    adolibarrBusinessZone('America/Los_Angeles');
+    $this->app->singleton(ConnectorRegistry::class);
+    $this->app->singleton(SetupChecks::class);
+    (new aDolibarrServiceProvider($this->app))->register();
+    $checks = $this->app->make(SetupChecks::class);
+    // Registered twice, it describes the connection once.
+    (new aDolibarrServiceProvider($this->app))->register();
+    $connection = ($this->connection)(['time_zone' => 'America/Chicago']);
+
+    expect($checks->described($connection)->booksZone)->toBe('America/Los_Angeles');
+    adolibarrBusinessZone(null);
+    expect($checks->described($connection))->booksZone->toBe('Europe/Bratislava')->mappings->toBeNull();
 });
