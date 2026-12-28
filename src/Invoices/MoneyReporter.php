@@ -131,14 +131,18 @@ final class MoneyReporter
     /** A time that stands for the day of a payment; ahead of now while the day has not begun. */
     private function begin(SyncScope $scope, InvoiceFacts $facts, string $remoteId, string $day, ?string $zone): \DateTimeImmutable
     {
-        if ($zone === null) {
+        if (!self::takesZone()) {
             return SiteDay::at($day);
         }
 
-        // A movement aFina has already keeps its zone, which may be the website's and is not told: the later begin fits both.
-        $known = $this->ledger->find($scope->environment, $scope->connectionId, '', ExternalMovement::PAYMENT, $remoteId, $facts->id) !== null;
+        $known = $this->ledger->find($scope->environment, $scope->connectionId, '', ExternalMovement::PAYMENT, $remoteId, $facts->id);
 
-        return $known ? max(SiteDay::at($day, $zone), SiteDay::at($day)) : SiteDay::at($day, $zone);
+        if ($known === null) {
+            return SiteDay::at($day, $zone);
+        }
+
+        // A movement aFina has already keeps its zone. One that does not tell it: the later begin fits Dolibarr's and the website's.
+        return property_exists($known, 'dayZone') ? SiteDay::at($day, $known->dayZone) : max(SiteDay::at($day, $zone), SiteDay::at($day));
     }
 
     private function withdraw(SyncScope $scope, InvoiceFacts $facts): void

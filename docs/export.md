@@ -517,7 +517,7 @@ exports no payment to Dolibarr, so there is none of its own to leave out.
   Dolibarr. The next reading reports the right day. No review opens for it: a credit note that counts already keeps its day, with
   the other one noted beside it and a `redated` event. One that still waits for a person takes the right day, and its review counts as a new one.
 - With such an aFina, a payment dated on a day that has not begun is not reported yet, and no review opens. Whether it has begun is
-  asked in the time zone aFina keeps with it: Dolibarr's or the website's, as above. For a payment aFina has already, the day must have begun in both. The
+  asked in the time zone aFina keeps with it: Dolibarr's or the website's, as above. For a payment aFina has already, that is the zone kept with it then; an aFina that does not tell it gets the day once it has begun in both. The
   order is read again then. A payment reported before and then dated ahead keeps what aFina counted.
 - Earlier versions reported midnight UTC to aFina 0.1.87 too, which took it for the day before on a website west of UTC.
   aDolibarr corrects no recorded day: at the next reading aFina sees another day. For a payment it counted already,
