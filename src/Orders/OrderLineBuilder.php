@@ -59,7 +59,7 @@ final class OrderLineBuilder
     }
 
     /**
-     * @param string|null $day the order's day (Y-m-d) at the shop, see OrderDays; null takes it in the website's zone of today
+     * @param string|null $day the order's day (Y-m-d) as OrderDays keeps it; null takes it in the website's zone of today
      * @throws SyncFailure
      */
     public function build(OrderSnapshot $order, int $socid, string $paymentMethod, ?string $day = null): DolibarrOrderDraft

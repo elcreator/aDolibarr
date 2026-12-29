@@ -16,6 +16,7 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFina\Outbox\OutboxPublisher;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -764,4 +765,90 @@ it('opens no review for a counted payment whose number was taken for the same da
     ($this->tracer)()->trace('1001');
 
     expect(($this->money)())->state->toBe('adopted')->code->toBeNull()->occurred_on->toBe('2026-12-20')->and(($this->events)())->toBe($events);
+});
+
+function adolibarrNeedsDayZone(): void
+{
+    adolibarrNeedsSiteDays();
+    property_exists(ExternalMovement::class, 'dayZone') || test()->markTestSkipped('The zone of a movement needs a newer aFina.');
+}
+
+it('names the zone of Dolibarr with a payment, not that of the website or the business', function () {
+    adolibarrNeedsDayZone();
+    adolibarrBusinessZone('America/Los_Angeles');
+    // 1 January 00:30 in Chicago, 31 December in Los Angeles.
+    ($this->paidOn)('Europe/Bratislava', '2027-01-01 06:30:00', '2027-01-01 00:10:00');
+    ($this->tracer)(zone: 'America/Chicago')->trace('1001');
+
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2027-01-01')->day_zone->toBe('America/Chicago')
+        ->and(DB::table('afina_transactions')->value('day_zone'))->toBe('America/Chicago');
+});
+
+it('keeps the zone of a payment recorded before, and asks nothing about it', function () {
+    adolibarrNeedsDayZone();
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)()->trace('1001');
+    expect(($this->money)()->day_zone)->toBe('Europe/Bratislava');
+    [$row, $events] = [($this->money)(), ($this->events)()];
+    ($this->tracer)(zone: 'America/Chicago')->trace('1001');
+
+    expect(($this->money)())->day_zone->toBe('Europe/Bratislava')->occurred_on->toBe($row->occurred_on)->occurred_at->toBe($row->occurred_at)->code->toBeNull()
+        ->and(($this->events)())->toBe($events);
+});
+
+it('holds a payment until its day begins where Dolibarr works', function (string $site, string $server, string $before, string $begins) {
+    adolibarrNeedsDayZone();
+    ($this->paidOn)($site, $before, '2026-12-23');
+    $trace = ($this->tracer)(zone: $server)->trace('1001');
+    expect(($this->money)())->toBeNull()->and(substr((string) $trace->next_check_at, 0, 19))->toBe($begins);
+
+    Carbon::setTestNow(Carbon::parse($begins, 'UTC'));
+    ($this->tracer)(zone: $server)->poll(10, 100);
+    expect(($this->money)())->state->toBe('adopted')->occurred_on->toBe('2026-12-23')->day_zone->toBe($server);
+})->with([
+    'website east of Dolibarr' => ['Europe/Bratislava', 'America/Chicago', '2026-12-23 05:00:00', '2026-12-23 06:00:00'],
+    'website west of Dolibarr' => ['Pacific/Honolulu', 'Pacific/Auckland', '2026-12-22 10:00:00', '2026-12-22 11:00:00'],
+]);
+
+it('holds a new day of a payment aFina has until it begins in the zone kept with it', function (?string $server) {
+    adolibarrNeedsDayZone();
+    property_exists(Elcreator\aFina\Finance\External\MovementState::class, 'dayZone') || $this->markTestSkipped('Needs an aFina that tells the zone of a movement.');
+    // Kept in Los Angeles; the website and Dolibarr are both ahead of it now.
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)(zone: 'America/Los_Angeles')->trace('1001');
+    ($this->paidOn)('Europe/Bratislava', '2026-12-23 07:00:00', '2026-12-23');
+    $trace = ($this->tracer)(zone: $server)->trace('1001');
+
+    expect(($this->money)())->occurred_on->toBe('2026-12-22')->day_zone->toBe('America/Los_Angeles')->code->toBeNull()
+        ->and(substr((string) $trace->next_check_at, 0, 19))->toBe('2026-12-23 08:00:00');
+
+    Carbon::setTestNow(Carbon::parse('2026-12-23 08:00:00', 'UTC'));
+    ($this->tracer)(zone: $server)->poll(10, 100);
+    expect(($this->money)()->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+})->with(['Dolibarr moved' => ['America/Chicago'], 'zone cleared' => [null]]);
+
+it('holds a new day of a payment kept without a zone until it has begun wherever aFina may take it', function (?string $server, string $begins) {
+    adolibarrNeedsDayZone();
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', '2026-12-22');
+    ($this->tracer)()->trace('1001');
+    DB::table(ExternalMoneyLedger::TABLE)->update(['day_zone' => null]);
+    // The 23rd has begun in Bratislava only.
+    ($this->paidOn)('Europe/Bratislava', '2026-12-22 23:30:00', '2026-12-23');
+    $trace = ($this->tracer)(zone: $server)->trace('1001');
+
+    expect(($this->money)()->occurred_on)->toBe('2026-12-22')->and(substr((string) $trace->next_check_at, 0, 19))->toBe($begins);
+})->with(['no zone of Dolibarr' => [null, '2026-12-23 00:00:00'], 'Dolibarr in Chicago' => ['America/Chicago', '2026-12-23 06:00:00']]);
+
+it('holds a payment aFina has with another zone until the day has begun in both', function () {
+    adolibarrNeedsDayZone();
+    ($this->paidOn)('America/Los_Angeles', '2026-12-22 15:00:00', '2026-12-22');
+    $this->dolibarr->payments['10'][0]['amount'] = '40.00000000';
+    ($this->tracer)()->trace('1001');
+    expect(($this->money)())->state->toBe('review')->day_zone->toBe('America/Los_Angeles');
+
+    // The day has begun in Bratislava at 23:00 UTC, in Los Angeles only at 08:00 UTC.
+    ($this->paidOn)('America/Los_Angeles', '2026-12-23 01:00:00', '2026-12-23');
+    $this->dolibarr->payments['10'][0]['amount'] = '40.00000000';
+    $trace = ($this->tracer)(zone: 'Europe/Bratislava')->trace('1001');
+    expect(($this->money)()->occurred_on)->toBe('2026-12-22')->and(substr((string) $trace->next_check_at, 0, 19))->toBe('2026-12-23 08:00:00');
 });

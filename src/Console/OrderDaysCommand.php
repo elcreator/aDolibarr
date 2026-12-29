@@ -12,14 +12,14 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
 
-/** Lists the exported orders whose day in Dolibarr is not the shop's. It reads what is stored: no request, and nothing is changed. */
+/** Lists the exported orders whose day in Dolibarr is not the one kept with them. It reads what is stored: no request, and nothing is changed. */
 class OrderDaysCommand extends Command
 {
     public const NAME = 'adolibarr:order-days';
 
     protected $signature = self::NAME . ' {connection? : Connection id or account; every Dolibarr connection when omitted}';
 
-    protected $description = 'List exported orders whose day in Dolibarr differs from their day in the shop; changes nothing.';
+    protected $description = 'List exported orders whose day in Dolibarr differs from the day kept with them; changes nothing.';
 
     public function handle(Container $app): int
     {
@@ -49,7 +49,7 @@ class OrderDaysCommand extends Command
 
             foreach ((new OrderDays())->differing(SyncScope::forConnection($connection, $config), $zone) as $order) {
                 $found++;
-                $this->line($label . "order {$order['order_id']} is of {$order['shop']} in the shop" . ($order['assumed'] ? ' (time zone assumed)' : '')
+                $this->line($label . "order {$order['order_id']} is of {$order['day']} in {$order['zone']}" . ($order['assumed'] ? ' (time zone assumed)' : '')
                     . " and of {$order['dolibarr']} in Dolibarr (id {$order['dolibarr_order_id']}).");
             }
 

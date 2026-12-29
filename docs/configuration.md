@@ -54,7 +54,10 @@ aFina checks a connection when it is saved, on "Test connection" (`afina:connect
 there is no check on a schedule. A connection made before this setting becomes `degraded` at its next check. Saving the time
 zone in the manager checks at once, and the connection is active again when nothing else is wrong.
 
-What it changes: [the day of an order](export.md#the-day-of-an-order) and [the day of a payment or credit note](export.md#money-in-the-ledger).
+It does not decide the date of an order: that is the day in the time zone of the business, else of the website. It only makes
+Dolibarr show that same day.
+
+What it changes: how [the day of an order](export.md#the-day-of-an-order) is sent, and [the day of a payment or credit note](export.md#money-in-the-ledger).
 
 ## Minimisation policy
 

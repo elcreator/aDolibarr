@@ -56,11 +56,17 @@ final class MoneyReporter
             && DB::getSchemaBuilder()->hasColumns(ExternalMoneyLedger::TABLE, ['occurred_on', 'reported_on', 'settled_on', 'day_zone']);
     }
 
+    /** Whether aFina keeps the time zone a service works in with its money. Before that it kept the website's. */
+    private static function takesZone(): bool
+    {
+        return property_exists(ExternalMovement::class, 'dayZone');
+    }
+
     /**
      * Reports what the invoice shows now, and withdraws what was reported before and a complete reading no longer shows.
      * It never throws: what the ledger refuses is logged and tried again at the next reading.
      *
-     * @return \DateTimeImmutable|null when the first day held back begins on the website; null when none is
+     * @return \DateTimeImmutable|null when the first day held back begins; null when none is
      */
     public function report(SyncScope $scope, InvoiceFacts $facts): ?\DateTimeImmutable
     {
@@ -97,15 +103,18 @@ final class MoneyReporter
             $shown = DolibarrDay::told($date, $zone);
             $day = $daily ? $shown : null;
 
+            // Named with a day only: midnight UTC would be the day before in a zone west of it.
+            $named = $day !== null && $zone !== null && self::takesZone() ? ['dayZone' => $zone] : [];
+
             // Finance refuses a payment from the future. Held only here: for withdraw() Dolibarr does list it. A credit note
             // moves no money and is not held.
-            if ($cash && $day !== null && !SiteDay::hasBegun($day)) {
-                $begins = min($begins ?? SiteDay::at($day), SiteDay::at($day));
+            if ($cash && $day !== null && ($begin = $this->begin($scope, $facts, $remoteId, $day, $named['dayZone'] ?? null)) > Carbon::now()) {
+                $begins = min($begins ?? $begin, $begin);
                 continue;
             }
 
             // An aFina before 0.1.87 has no parameter `occurredOn`.
-            $named = ['allocationId' => $facts->id, 'methodCode' => $method] + ($day === null ? ['occurredAt' => self::time($date)] : ['occurredOn' => $day]);
+            $named += ['allocationId' => $facts->id, 'methodCode' => $method] + ($day === null ? ['occurredAt' => self::time($date)] : ['occurredOn' => $day]);
             $kept = $keeps ? ['occurred_on' => $shown, 'day_zone' => $zone, 'day_zone_from' => $zone === null ? null : OrderDays::RECORDED] : [];
             $this->quietly(function () use ($scope, $facts, $candidates, $kind, $remoteId, $amount, $named, $own, $kept) {
                 // Noted first: withdrawing what the ledger never took is harmless there.
@@ -117,6 +126,25 @@ final class MoneyReporter
         }
 
         return $begins;
+    }
+
+    /** A time that stands for the day of a payment; ahead of now while the day has not begun. */
+    private function begin(SyncScope $scope, InvoiceFacts $facts, string $remoteId, string $day, ?string $zone): \DateTimeImmutable
+    {
+        if (!self::takesZone()) {
+            return SiteDay::at($day);
+        }
+
+        $known = $this->ledger->find($scope->environment, $scope->connectionId, '', ExternalMovement::PAYMENT, $remoteId, $facts->id);
+
+        if ($known === null) {
+            return SiteDay::at($day, $zone);
+        }
+
+        // A movement aFina has already keeps its zone. Without one aFina takes the day in UTC or in the zone named now: the latest begin fits all.
+        $kept = $known->dayZone ?? null;
+
+        return $kept !== null ? SiteDay::at($day, $kept) : max(SiteDay::at($day, $zone), SiteDay::at($day), SiteDay::at($day, 'UTC'));
     }
 
     private function withdraw(SyncScope $scope, InvoiceFacts $facts): void

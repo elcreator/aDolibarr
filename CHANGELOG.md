@@ -31,12 +31,14 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - Gift cards used to pay are booked by their treatment: the part a single-purpose card paid is not taxed again, a promotional card is a discount, and a card of unknown treatment holds the export until a person decides. aDolibarr books nothing for expired cards.
 - aFina's capability overview shows what aDolibarr can do with a Dolibarr connection (#26).
 - The payments and credit notes on the invoices of an order can count for the order in aFina. This is off: switch on `invoices.report_money` only where customers pay into Dolibarr directly. It needs aFina 0.1.82 or newer and `php artisan migrate`. See [Money in the ledger](docs/export.md#money-in-the-ledger).
-- The command `adolibarr:order-days` lists exported orders whose day in Dolibarr is not their day in the shop. It changes nothing.
+- The command `adolibarr:order-days` lists exported orders whose day in Dolibarr is not the day kept with them, and names the time zone of that day. It changes nothing.
 
 ### Changed
 
 - The time zone of Dolibarr is chosen from a list in the connection form instead of typed.
 - The connection form shows the API path, timeouts and retries that apply (`/api/index.php`, 20 s, 5 s, 2 retries, or those of your config file) instead of empty optional fields. Saving the form stores what it shows. A connection without values of its own keeps following the config file until then.
+- With an aFina that has the setting *Time zone of the business*, a new order is dated in that time zone. While it is not set, the time zone of the website counts. The day is kept with the order, so a later change of either setting moves no order that was sent or prepared. aFina's setup check of that setting shows the time zone orders are dated in. See [The day of an order](docs/export.md#the-day-of-an-order).
+- An aFina that can keep the time zone of a service with outside money is told the `time_zone` of the connection with each payment and credit note. Those recorded before keep the zone they have. A payment dated today is reported once the day has begun where Dolibarr works, no longer on the website.
 - An order has the same day in Dolibarr as in the shop. Before, an order placed near midnight could get the day before or after. Orders exported earlier are not changed: `adolibarr:order-days` lists them.
 - With `invoices.report_money` on and aFina 0.1.87 or newer, a credit note is reported with the day Dolibarr shows. Before, a website west of Dolibarr recorded the day before. No review opens for a credit note already counted: it keeps its day, and the right one is noted beside it.
 - Before an order is validated, every line is compared with what was sent: product, quantity, price, VAT rate and code, discount, NPR flag and net amount. A difference names the line and the field (#22).

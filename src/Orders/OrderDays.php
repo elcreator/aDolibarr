@@ -5,19 +5,20 @@ namespace Elcreator\aDolibarr\Orders;
 use Carbon\Carbon;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aDolibarr\Support\DolibarrDay;
+use Elcreator\aFina\Support\BusinessZone;
 use Elcreator\aFina\Support\SiteDay;
 use EvolutionCMS\Support\SiteTimezone;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The day of each exported order at the shop, with the time zone it was taken in, and the date Dolibarr shows for it.
- * The day is taken once: an export tried again after the website moved to another zone still sends the same day.
+ * The day each exported order was sent with, the time zone it was taken in, and the date Dolibarr shows for it. The day
+ * is taken once: an export tried again after the zone of the business or the website changed still sends the same day.
  */
 final class OrderDays
 {
     public const TABLE = 'adolibarr_order_days';
 
-    /** Where `day_zone` comes from: the website's zone when the order was sent, or today's for an order sent before it was kept. */
+    /** Where `day_zone` comes from: the zone the day was sent in, or the website's of today for an order sent before it was kept. */
     public const RECORDED = 'recorded';
     public const ASSUMED = 'assumed';
 
@@ -29,6 +30,16 @@ final class OrderDays
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * The time zone the day of a new order is taken in: that of the business, which is the website's while the owner has
+     * not set it. The website's too on an older aFina, and before the migration: a day that cannot be kept must not
+     * follow a setting.
+     */
+    public static function zone(): string
+    {
+        return class_exists(BusinessZone::class) && self::installed() ? BusinessZone::current()->zone : self::siteZone();
     }
 
     /** The website's time zone now. */
@@ -47,13 +58,23 @@ final class OrderDays
         return Carbon::parse($createdAt)->setTimezone($zone ?? self::siteZone())->format('Y-m-d');
     }
 
-    /** The day to send for the order: the one kept with it, else that of its time at the website, which is kept from now on. */
+    /**
+     * The day to send for the order: the one kept with it, else that of its time in zone(), which is kept from now on. An
+     * order sent before days were kept (ASSUMED) takes the website's zone: it was never dated in that of the business.
+     */
     public function keep(SyncScope $scope, string $orderId, string $createdAt, string $from = self::RECORDED): string
     {
-        $zone = self::siteZone();
+        $installed = self::installed();
+        $kept = $installed ? DB::table(self::TABLE)->where(self::key($scope, $orderId))->value('order_on') : null;
+
+        if ($kept !== null) {
+            return (string) $kept;
+        }
+
+        $zone = $from === self::ASSUMED ? self::siteZone() : self::zone();
         $day = self::of($createdAt, $zone);
 
-        if (!self::installed()) {
+        if (!$installed) {
             return $day;
         }
 
@@ -94,10 +115,10 @@ final class OrderDays
     }
 
     /**
-     * The orders whose day in Dolibarr is not the shop's.
+     * The orders whose day in Dolibarr is not the one kept here.
      *
      * @param string|null $zone where Dolibarr works, see DolibarrDay::told()
-     * @return \Generator<int, array{order_id: string, dolibarr_order_id: string, shop: string, dolibarr: string, assumed: bool}>
+     * @return \Generator<int, array{order_id: string, dolibarr_order_id: string, day: string, zone: string, dolibarr: string, assumed: bool}>
      */
     public function differing(SyncScope $scope, ?string $zone): \Generator
     {
@@ -107,7 +128,7 @@ final class OrderDays
             $day = DolibarrDay::told((string) $row->dolibarr_date, $zone);
 
             if ($day !== null && $day !== $row->order_on) {
-                yield ['order_id' => (string) $row->order_id, 'dolibarr_order_id' => (string) $row->dolibarr_order_id, 'shop' => (string) $row->order_on,
+                yield ['order_id' => (string) $row->order_id, 'dolibarr_order_id' => (string) $row->dolibarr_order_id, 'day' => (string) $row->order_on, 'zone' => (string) $row->day_zone,
                     'dolibarr' => $day, 'assumed' => $row->day_zone_from === self::ASSUMED];
             }
         }
