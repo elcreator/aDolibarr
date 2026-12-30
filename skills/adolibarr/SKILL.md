@@ -41,6 +41,10 @@ owner does that in Dolibarr), for editing shop orders, or for entering the API k
 - Reading needs `afina_view`. Changes need `afina_manage`, eMCP write tools enabled
   and the `mcp:write` scope.
 - The aFina skill and its `afina.*` tools cover deliveries and workers in general.
+- When only `evo.tools.*` are listed, the connection is compact (`/mcp/compact`): the tools
+  named here are operations. `evo.tools.search` with `{"package": "adolibarr", "detail": "names"}` lists
+  them, with `{"names": ["<operation>"]}` it gives the schema; call each through the `gateway` it
+  names, with the arguments shown here.
 
 ## Instructions
 
