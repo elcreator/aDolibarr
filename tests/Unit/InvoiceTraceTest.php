@@ -770,7 +770,7 @@ it('lets a payment on an invoice unlinked from the second order bind only the fi
     $tracer->trace('1002');
 
     expect($observe('pay-3'))->toBe(['1001', '1002']);
-})->skip(fn () => !class_exists(ExternalMoneyLedger::class), 'Needs aFina 0.1.82, which has the money ledger.');
+})->skip(fn () => !method_exists(ExternalReferenceRepository::class, 'detach'), 'Needs aFina 0.1.84, which ends a binding.');
 
 it('opens a review when it detaches an invoice whose money the ledger may count for the order already, until a person checked it', function () {
     adolibarrInvoiceExport('1001', '2');
