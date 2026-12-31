@@ -12,6 +12,7 @@ use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Capabilities\Testing\EvidenceCheck;
 use Elcreator\aFina\Capabilities\TransactionType;
 use Elcreator\aFina\Connections\ConnectionInterface;
+use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 
 if (!class_exists(CapabilityRegistry::class)) {
     return;
@@ -69,6 +70,26 @@ it('declares payment and read-back as assisted, simulated, with the limits of th
             ->and($line->evidence->against)->toBe('simulated')
             ->and(implode(' ', $line->limits))->toContain('assumed')->toContain('general ledger')->toContain('never zero');
     }
+});
+
+it('declares gift cards used to pay as assisted, simulated, and says what it leaves to a person', function () {
+    $lines = array_values(array_filter(DolibarrCapabilities::declaration()->capabilities, static fn ($c) => $c->area === CapabilityArea::VOUCHER));
+
+    // Without the treatment of a card, which aFina carries from 0.1.85 on, a card is a plain payment: nothing to declare.
+    if (!class_exists(CaptureTreatment::class)) {
+        expect($lines)->toBe([]);
+
+        return;
+    }
+
+    (new aDolibarrServiceProvider($this->app))->register();
+    $answer = $this->app->make(CapabilityRegistry::class)->declared('dolibarr', new CapabilityQuery(CapabilityArea::VOUCHER, TransactionType::SALE));
+
+    expect($lines)->toHaveCount(1)->and($answer->level)->toBe(CapabilityLevel::ASSISTED)
+        ->and($lines[0]->evidence->against)->toBe('simulated')
+        ->and($lines[0]->evidence->source)->toBe('docs/export.md#gift-cards-used-to-pay')
+        ->and(implode(' ', $lines[0]->limits))->toContain('decides none')->toContain('voucher_use')->toContain('not verified for any country')->toContain('expires')
+        ->and($lines[0]->manualRoute)->toContain('accountant');
 });
 
 it('points every line at an existing source and test', function () {
