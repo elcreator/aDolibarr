@@ -349,8 +349,9 @@ order left.
 On an aFina with the [capability registry](https://github.com/elcreator/aFina/blob/main/docs/accounting-capabilities.md)
 aDolibarr declares, for provider `dolibarr` and simulated evidence only (`DolibarrCapabilities`): invoice/sale
 `external_only` (issue the invoice in Dolibarr; aDolibarr follows it), and payment/sale and read_back `assisted`, with
-the limits of this page (field names assumed, no ledger read, unknown is never zero). Every other area stays
-unverified. The invoice gate reads the declared invoice level, so aFina's capability overview and `invoices.creation_refused`
+the limits of this page (field names assumed, no ledger read, unknown is never zero). From aFina 0.1.85 on it also
+declares voucher/sale `assisted`: [gift cards used to pay](#gift-cards-used-to-pay) are booked by the treatment they come
+with, and a person decides the treatment and the mappings. Every other area stays unverified. The invoice gate reads the declared invoice level, so aFina's capability overview and `invoices.creation_refused`
 agree; without the registry the gate cannot create. A declaration aFina refuses leaves the provider unverified.
 
 ### What is not covered
@@ -436,8 +437,8 @@ only an action closes them, and the actor, the action and the reason are kept wi
 
 | Code | What it means | Actions |
 | --- | --- | --- |
-| `INVOICE_LINK_MISSING` | Dolibarr says the order is invoiced (`billed`), but links no invoice to it. | *Read Dolibarr again* after the accountant linked the invoice to the order in Dolibarr. *Link an invoice* with its id: aDolibarr links it once Dolibarr shows an issued invoice (not a draft, not a credit note) of the order's thirdparty, and keeps that link. |
-| `INVOICE_OTHER_ISSUER` | aFina gave the order's documents to another service (see aFina's [one invoicing service per order](https://github.com/elcreator/aFina/blob/main/docs/document-issuers.md)), and Dolibarr has an invoice of it too. | *Read Dolibarr again* after the accountant cancelled one of the two invoices, or after the order was given to another service in aFina. |
+| `INVOICE_LINK_MISSING` | Dolibarr says the order is invoiced (`billed`), but links no invoice to it. | *Read Dolibarr again* after the accountant linked the invoice to the order in Dolibarr. *Link an invoice* with its id: aDolibarr links it once Dolibarr shows an issued invoice (not a draft, not a credit note) of the order's thirdparty, and keeps that link. That counts the invoice's money for the order, so it needs the `afina_capture` permission, which aFina never gives by itself, not even to administrators. |
+| `INVOICE_OTHER_ISSUER` | aFina gave the order's documents to another service (see aFina's [one invoicing service per order](https://github.com/elcreator/aFina/blob/main/docs/document-issuers.md)), and Dolibarr has an invoice of it too. | *Read Dolibarr again* after the accountant cancelled one of the two invoices, or after the order was given to another service in aFina. *Accept these invoices* when they are right as they are, see [below](#accepting-an-invoice-of-another-issuers-order). |
 | `INVOICE_UNLINKED_MONEY` | Dolibarr unlinked an invoice from the order that may carry money (a payment, a credit note, paid or abandoned, or not fully read). It opens only when aFina's money ledger cannot be told of the unlink: before aFina 0.1.86 or its migration, or for an old export whose shop order cannot be read. The ledger then keeps what it already counted for the order on that invoice. | *I checked the money* once the accountant checked those payments, credits and write-offs in aFina and corrected what is not the order's money. The invoice ids are in the review's details. While it is open, it stands in for the order's other reviews. |
 | `INVOICE_BINDING_CONFLICT` | From aFina 0.1.86: aFina's references keep an invoice of the order under another invoice id, and aFina never replaces it by itself. The invoice is not bound, so its money does not count for the order. The details list the invoice (`invoice_ids`) and the id that has its place (`bound_ids`). | *Read Dolibarr again* after the binding was corrected in aFina. |
 
@@ -446,8 +447,37 @@ It closes by a person's answer, or when a reading shows all of them linked to th
 next reading of the order also hands one that is still open over to the ledger, once, and closes it: the order's trace
 keeps `handed_over` and a note with those invoice ids. An invoice whose money a person checked before is not asked about
 or handed over again, unless it is linked and unlinked anew, or its binding is found still in place. Any other review closes only when a fresh reading shows the cause gone. When it is still there, the
-action says so and the review stays open. A review keeps the environment it was opened in: once its connection works in
-another one, its actions are refused, since the order of the same id there is another order.
+action says so and the review stays open.
+
+An answer counts for the invoices the review showed (`invoice_ids` in its details, eight to a line). When one more
+invoice waits, `INVOICE_UNLINKED_MONEY` and `INVOICE_OTHER_ISSUER` get a new revision: an answer to the old one is refused and changes
+nothing, so read the review again. Fewer invoices change no revision.
+
+*Link an invoice*, *Accept these invoices* and *Close without checking* are for people: an agent (`afina.review.act`) is
+refused.
+
+#### Accepting an invoice of another issuer's order
+
+*Accept these invoices* closes an `INVOICE_OTHER_ISSUER` review with a reason, for example when the invoice in Dolibarr is a proforma.
+
+- It counts for exactly the invoices shown, for good: they open no such review again, also when they change, are
+  validated or are unlinked and linked again. Who accepted each, when and why stays with the invoice.
+- Another invoice of the order opens the review again, and it names only that one.
+- It sends nothing to Dolibarr or to the other service, and cancels no invoice.
+- It changes no issuer rule: the order's documents stay with the other service, its state stays `other_issuer`, and
+  aDolibarr still creates no invoice.
+- It does not change whether the invoice's payments count for the order ([Money in the ledger](#money-in-the-ledger)).
+
+A review from before the update offers it after the next reading of the order.
+
+#### After a switch between test and live
+
+A review keeps the environment it was opened in. Once its connection works in another one, its other actions are
+refused, since the order of the same id there is another order. It then offers only *Close without checking*, with a
+reason. That reads nothing from Dolibarr, accepts no invoice and settles no money: for `INVOICE_UNLINKED_MONEY`, what aFina
+counted for the order stays counted, and nobody checked it. When the connection works in the first environment again, the order is read in the
+next run, and the review opens again if its cause still stands. Unchecked money then waits for a person again, or is
+handed over to aFina's ledger from 0.1.86 on.
 
 ### Credit notes and the ledger reader
 
