@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Schema;
  * order of another issuer has an invoice in Dolibarr too.
  */
 return new class extends Migration {
-    private const ACCEPTED = ['issuer_accepted_at', 'issuer_accepted_by', 'issuer_accepted_reason'];
+    private const ACCEPTED = ['issuer_accepted_ts', 'issuer_accepted_zone', 'issuer_accepted_by', 'issuer_accepted_reason'];
 
     public function up(): void
     {
@@ -19,9 +19,11 @@ return new class extends Migration {
             });
         }
 
-        if (Schema::hasTable('adolibarr_invoice_links') && !Schema::hasColumn('adolibarr_invoice_links', 'issuer_accepted_at')) {
+        if (Schema::hasTable('adolibarr_invoice_links') && !Schema::hasColumn('adolibarr_invoice_links', 'issuer_accepted_ts')) {
             Schema::table('adolibarr_invoice_links', function (Blueprint $table) {
-                $table->timestamp('issuer_accepted_at', 3)->nullable();
+                // seconds since 1970 UTC, and the website's time zone at that moment
+                $table->bigInteger('issuer_accepted_ts')->nullable();
+                $table->string('issuer_accepted_zone', 64)->nullable();
                 $table->string('issuer_accepted_by', 191)->nullable();
                 $table->text('issuer_accepted_reason')->nullable();
             });
@@ -30,7 +32,7 @@ return new class extends Migration {
 
     public function down(): void
     {
-        if (Schema::hasColumn('adolibarr_invoice_links', 'issuer_accepted_at')) {
+        if (Schema::hasColumn('adolibarr_invoice_links', 'issuer_accepted_ts')) {
             Schema::table('adolibarr_invoice_links', function (Blueprint $table) {
                 $table->dropColumn(self::ACCEPTED);
             });

@@ -3,6 +3,7 @@
 namespace Elcreator\aDolibarr\Invoices;
 
 use Carbon\Carbon;
+use Elcreator\aDolibarr\Orders\OrderDays;
 use Illuminate\Support\Facades\DB;
 
 /** The traces and invoice rows of adolibarr_invoice_traces and adolibarr_invoice_links. */
@@ -126,8 +127,8 @@ final class InvoiceStore
     public function acceptIssuer(string $connectionId, string $environment, string $orderId, array $invoiceIds, string $actor, string $reason): void
     {
         DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId])
-            ->whereIn('invoice_id', $invoiceIds)->whereNull('issuer_accepted_at')
-            ->update(['issuer_accepted_at' => Carbon::now(), 'issuer_accepted_by' => $actor, 'issuer_accepted_reason' => $reason]);
+            ->whereIn('invoice_id', $invoiceIds)->whereNull('issuer_accepted_ts')
+            ->update(['issuer_accepted_ts' => Carbon::now()->getTimestamp(), 'issuer_accepted_zone' => OrderDays::siteZone(), 'issuer_accepted_by' => $actor, 'issuer_accepted_reason' => $reason]);
     }
 
     /**

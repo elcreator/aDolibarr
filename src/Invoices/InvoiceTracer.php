@@ -309,7 +309,7 @@ final class InvoiceTracer
             $links = $this->store->links($connection, $environment, $orderId);
             $moneyLeft = array_filter($links, self::awaitsMoneyCheck(...)) !== [];
             $rivals = $state !== self::OTHER_ISSUER ? [] : array_values(array_map(static fn (object $row) => (string) $row->invoice_id,
-                array_filter($links, static fn (object $row) => $competes($row) && $row->issuer_accepted_at === null)));
+                array_filter($links, static fn (object $row) => $competes($row) && $row->issuer_accepted_ts === null)));
 
             return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($trace, $state, $moneyLeft, $rivals, in_array(self::CONFLICT, $refused, true))
                 + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);

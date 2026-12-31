@@ -154,6 +154,7 @@ it('rolls an interrupted reading back, and the next one raises the revision once
 
 it('accepts exactly the invoices shown, with a reason, and opens again for another one only', function () {
     $this->issuer = 'fakturoid';
+    AdolibarrTestCore::$config['site_timezone'] = 'America/New_York';
     adolibarrReadWith($this, ['10', '11']);
     $item = ($this->open)();
     $this->dolibarr->requests = [];
@@ -168,6 +169,7 @@ it('accepts exactly the invoices shown, with a reason, and opens again for anoth
     expect($this->dolibarr->requests)->toBe([])->and(($this->open)())->toBeNull()
         ->and(($this->row)())->state->toBe(InvoiceTracer::OTHER_ISSUER)->decided_by->toBe('manager:5')->decided_action->toBe('accept_issuer')->decided_reason->toBe('proforma')
         ->and(($this->link)('10'))->issuer_accepted_by->toBe('manager:5')->issuer_accepted_reason->toBe('proforma')
+        ->issuer_accepted_ts->toEqual(Carbon::now()->getTimestamp())->issuer_accepted_zone->toBe('America/New_York')
         // A repeated answer, such as a second click.
         ->and(adolibarrCaught(fn () => $this->reviews->resolveWith($item->id, 'accept_issuer', 'manager:6', 'again')))->toBeInstanceOf(ReviewException::class)
         ->and(($this->link)('10')->issuer_accepted_by)->toBe('manager:5');
@@ -194,7 +196,7 @@ it('does not accept an invoice that was not shown', function () {
     adolibarrReadWith($this, ['10', '11']);
 
     expect(adolibarrCaught(fn () => $this->reviews->resolveWith($shown->id, 'accept_issuer', 'manager:5', 'proforma'))->getMessage())->toContain('changed since it was shown')
-        ->and(($this->link)('10')->issuer_accepted_at)->toBeNull()->and(($this->open)()->details['invoice_ids'])->toBe('10, 11');
+        ->and(($this->link)('10')->issuer_accepted_ts)->toBeNull()->and(($this->open)()->details['invoice_ids'])->toBe('10, 11');
 
     // One less is no reason for a new revision; the answer counts for what is left.
     $now = ($this->open)()->id;
@@ -210,14 +212,14 @@ it('opens the review again at the end of a reading that had stored one more invo
     $id = ($this->open)()->id;
     // Accepted while the reading that finds 11 is under way: it asks for the issuer after it stored the invoices.
     $tracer = adolibarrTracer($this->dolibarr, function () use ($id) {
-        ($this->link)('11')->issuer_accepted_at === null && ($this->row)()->review_code !== null && $this->reviews->resolveWith($id, 'accept_issuer', 'manager:5', 'proforma');
+        ($this->link)('11')->issuer_accepted_ts === null && ($this->row)()->review_code !== null && $this->reviews->resolveWith($id, 'accept_issuer', 'manager:5', 'proforma');
 
         return 'fakturoid';
     });
     $this->dolibarr->order('2', ['10', '11'], false);
     $tracer->trace('1001');
 
-    expect(($this->link)('10')->issuer_accepted_at)->not->toBeNull()->and(($this->link)('11')->issuer_accepted_at)->toBeNull()
+    expect(($this->link)('10')->issuer_accepted_ts)->not->toBeNull()->and(($this->link)('11')->issuer_accepted_ts)->toBeNull()
         ->and(($this->open)()->details['invoice_ids'])->toBe('11')->and(($this->open)()->id)->not->toBe($id);
 });
 
@@ -241,7 +243,7 @@ it('keeps nothing of an acceptance that was interrupted', function () {
     DB::statement("CREATE TRIGGER stop BEFORE UPDATE ON adolibarr_invoice_traces BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
 
     expect(adolibarrCaught(fn () => $this->reviews->resolveWith($id, 'accept_issuer', 'manager:5', 'proforma'))->getMessage())->toContain('interrupted')
-        ->and(($this->link)('10')->issuer_accepted_at)->toBeNull();
+        ->and(($this->link)('10')->issuer_accepted_ts)->toBeNull();
 
     DB::statement('DROP TRIGGER stop');
     $this->reviews->resolveWith($id, 'accept_issuer', 'manager:5', 'proforma');
@@ -318,7 +320,7 @@ it('closes a review of the environment the connection left, with a reason, and o
 
     expect(($this->open)())->toBeNull()->and($this->dolibarr->requests)->toBe([])
         ->and(($this->row)())->decided_action->toBe('close_environment')->decided_by->toBe('manager:5')->decided_reason->toBe('the test shop is gone')
-        ->and(DB::table(InvoiceStore::LINKS)->whereNotNull('money_settled_at')->orWhereNotNull('issuer_accepted_at')->count())->toBe(0)
+        ->and(DB::table(InvoiceStore::LINKS)->whereNotNull('money_settled_at')->orWhereNotNull('issuer_accepted_ts')->count())->toBe(0)
         ->and(adolibarrCaught(fn () => $this->reviews->resolveWith($item->id, 'close_environment', 'manager:5', 'again')))->toBeInstanceOf(ReviewException::class);
 
     // Switched back: due at once, and the cause still stands.
