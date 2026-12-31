@@ -405,3 +405,20 @@ it('keeps a checked invoice checked after a later decision, when the upgrade fin
 
     expect(adolibarrToldMovements())->toBe([false]);
 })->skip($noUnbound, 'aFina 0.1.86 tells its ledger');
+
+it('hands money a person left unchecked in the other environment over to the ledger after switching back', function () {
+    ($this->withPayment)();
+    $old = ($this->tracer)(tells: false);
+    $old->trace('1001');
+    $this->dolibarr->order('2', [], false);
+    $open = $old->trace('1001');
+    $reviews = new InvoiceReviews(new InvoiceStore(), fn () => adolibarrTracer($this->dolibarr, environment: 'test'));
+    $reviews->resolveWith($open->id . ':' . $open->review_revision, InvoiceReviews::CLOSE_ENVIRONMENT, 'manager:5', 'test only');
+
+    expect(adolibarrToldMovements())->toBe([false]);
+
+    $trace = ($this->tracer)()->trace('1001');
+
+    expect(adolibarrToldMovements())->toBe([true])->and($trace->review_code)->toBeNull()->and($trace->decided_action)->toBe(InvoiceTracer::HANDED_OVER)
+        ->and($trace->decided_reason)->toEndWith('Invoices: 10')->and(($this->tracer)()->trace('1001')->review_revision)->toBe($trace->review_revision);
+})->skip($noUnbound, 'aFina 0.1.86 tells its ledger');
