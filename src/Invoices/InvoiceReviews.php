@@ -25,6 +25,8 @@ final class InvoiceReviews implements ResolvesWithActionInputs
     /** A person checked in aFina the money of an unlinked invoice: the money review closes. */
     public const MONEY_CHECKED = 'money_checked';
 
+    private const CHANGED = 'The review is not open any more, or it changed since it was shown.';
+
     /** @param \Closure(string $connectionId): InvoiceTracer $tracer */
     public function __construct(private InvoiceStore $store, private \Closure $tracer, private ?Translator $translator = null)
     {
@@ -78,7 +80,7 @@ final class InvoiceReviews implements ResolvesWithActionInputs
 
     public function resolveWithInputs(string $id, string $action, string $actor, string $reason, array $inputs): void
     {
-        $trace = $this->trace($id) ?? throw new ReviewException('The review is not open any more, or it changed since it was shown.');
+        $trace = $this->trace($id) ?? throw new ReviewException(self::CHANGED);
 
         try {
             $tracer = ($this->tracer)((string) $trace->connection_id);
@@ -94,11 +96,9 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         $money = $trace->review_code === InvoiceTracer::REVIEW_UNLINKED_MONEY;
 
         if ($action === self::MONEY_CHECKED && $money) {
-            DB::transaction(function () use ($trace, $actor, $reason) {
-                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id);
-                $this->store->saveTrace((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, ['review_code' => null,
-                    'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null, 'decided_by' => $actor, 'decided_action' => self::MONEY_CHECKED,
-                    'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]);
+            $this->decide($trace, $action, $actor, $reason, true, function () use ($trace): void {
+                // Under the lock these are at most the ones shown: one more would have changed the revision.
+                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, $this->unchecked($trace));
             });
 
             try {
@@ -113,8 +113,7 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         if ($action === self::LINK && $trace->review_code === InvoiceTracer::REVIEW_MISSING) {
             $after = $tracer->link((string) $trace->order_id, trim((string) ($inputs['invoice_id'] ?? '')), $actor, $reason);
         } elseif ($action === self::RECHECK && !$money) {
-            $this->store->saveTrace((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, ['decided_by' => $actor,
-                'decided_action' => self::RECHECK, 'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]);
+            $this->decide($trace, $action, $actor, $reason, false);
 
             try {
                 $after = $tracer->trace((string) $trace->order_id);
@@ -133,6 +132,35 @@ final class InvoiceReviews implements ResolvesWithActionInputs
                 default => 'Dolibarr still has an invoice of an order another service issues for; the review stays open.',
             });
         }
+    }
+
+    /**
+     * Records a decision on the review as it was shown, with what belongs to it, or nothing at all.
+     *
+     * @param array<string, mixed> $values more columns of the trace
+     * @throws ReviewException when the review changed since it was shown
+     */
+    private function decide(object $shown, string $action, string $actor, string $reason, bool $close, ?\Closure $with = null, array $values = []): void
+    {
+        DB::transaction(function () use ($shown, $action, $actor, $reason, $close, $with, $values): void {
+            $key = [(string) $shown->connection_id, (string) $shown->environment, (string) $shown->order_id];
+            $trace = $this->store->lockTrace(...$key);
+
+            if ($trace?->review_code !== $shown->review_code || (int) $trace->review_revision !== (int) $shown->review_revision) {
+                throw new ReviewException(self::CHANGED);
+            }
+
+            $with === null || $with();
+            $this->store->saveTrace(...[...$key, $values + ($close ? ['review_code' => null, 'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null] : [])
+                + ['decided_by' => $actor, 'decided_action' => $action, 'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]]);
+        });
+    }
+
+    /** @return list<string> the unlinked invoices of the order whose money still waits for a person */
+    private function unchecked(object $trace): array
+    {
+        return array_values(array_map(static fn (object $row) => (string) $row->invoice_id, array_filter(
+            $this->store->links((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id), InvoiceTracer::awaitsMoneyCheck(...))));
     }
 
     /** The open trace a review id names, at the revision it was shown with. */
@@ -160,9 +188,7 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             default => 'invoice_review_other_issuer',
         };
         // The unlinked invoices that still wait: the ones the person checks in aFina's external money reviews.
-        $unlinked = !$money ? [] : array_values(array_map(static fn (object $row) => (string) $row->invoice_id, array_filter(
-            $this->store->links((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id),
-            InvoiceTracer::awaitsMoneyCheck(...))));
+        $unlinked = $money ? $this->unchecked($trace) : [];
 
         if ($missing) {
             $actions[] = new ReviewAction(self::LINK, 'aDolibarr::global.invoice_review_link', inputs: [

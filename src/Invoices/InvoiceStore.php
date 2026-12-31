@@ -33,6 +33,12 @@ final class InvoiceStore
         return DB::table(self::TRACES)->where('id', $id)->first();
     }
 
+    /** The trace as it is now, held until the transaction ends: whoever changes its review takes this lock first. */
+    public function lockTrace(string $connectionId, string $environment, string $orderId): ?object
+    {
+        return DB::table(self::TRACES)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId])->lockForUpdate()->first();
+    }
+
     /** @param array<string, mixed> $values */
     public function saveTrace(string $connectionId, string $environment, string $orderId, array $values): object
     {

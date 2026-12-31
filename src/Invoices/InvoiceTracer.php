@@ -277,8 +277,6 @@ final class InvoiceTracer
 
         // What the whole cycle read, not only this run: credit notes and gone invoices are no invoices of the order.
         $all = $this->store->links($connection, $environment, $orderId);
-        // Once every unlinked invoice still waiting for a check is linked again, the money counted for the order is its own again.
-        $moneyLeft = array_filter($all, self::awaitsMoneyCheck(...)) !== [];
         $rows = array_filter($all, fn (object $row) => in_array((string) $row->invoice_id, $ids, true)
             && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
         $invoices = count($rows);
@@ -302,8 +300,15 @@ final class InvoiceTracer
         // The column holds the server's time, and the day of a payment comes in UTC.
         $next = $begins !== null && $begins < $next ? Carbon::instance($begins)->setTimezone(date_default_timezone_get()) : $next;
 
-        return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($previous, $state, $moneyLeft, in_array(self::CONFLICT, $refused, true))
-            + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);
+        return DB::transaction(function () use ($connection, $environment, $orderId, $base, $state, $refused, $next): object {
+            // The review as it is now, not as this reading found it: a person may have answered it meanwhile.
+            $trace = $this->store->lockTrace($connection, $environment, $orderId);
+            // Once every unlinked invoice still waiting for a check is linked again, the money counted for the order is its own again.
+            $moneyLeft = array_filter($this->store->links($connection, $environment, $orderId), self::awaitsMoneyCheck(...)) !== [];
+
+            return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($trace, $state, $moneyLeft, in_array(self::CONFLICT, $refused, true))
+                + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);
+        });
     }
 
     /**
@@ -329,17 +334,19 @@ final class InvoiceTracer
         $order = $this->unlinkedMoney?->order($this->scope, $orderId, $source);
 
         return DB::transaction(function () use ($connection, $environment, $orderId, $linked, $previous, $order, &$unbound) {
+            // First, so that a person's answer waits for this reading or this reading sees it.
+            $trace = $this->store->lockTrace($connection, $environment, $orderId);
+            $ids = static fn (array $of): array => array_values(array_map(static fn (object $row) => (string) $row->invoice_id, $of));
+            $shown = $ids(array_filter($this->store->links($connection, $environment, $orderId), self::awaitsMoneyCheck(...)));
             $marked = $linked === null ? [] : $this->store->unlink($connection, $environment, $orderId, $linked);
             // One Dolibarr lists again but this cycle has not read yet is not among them.
             $rows = array_filter($this->store->links($connection, $environment, $orderId), static fn (object $row) => $row->link === 'unlinked'
                 && !in_array((string) $row->invoice_id, $linked ?? [], true));
-            $trace = $this->store->trace($connection, $environment, $orderId);
             $open = $trace?->review_code === self::REVIEW_UNLINKED_MONEY;
             $ended = array_filter($rows, fn (object $row) => in_array((string) $row->invoice_id, $marked, true)
                 || ($this->unlinkedMoney !== null && $this->stillBound($orderId, $row)));
             // The open review is about these only: the others a person checked, or the ledger was told of them.
             $waiting = array_filter($rows, self::awaitsMoneyCheck(...));
-            $ids = static fn (array $of): array => array_values(array_map(static fn (object $row) => (string) $row->invoice_id, $of));
 
             if ($order !== null) {
                 $told = $ended + ($open ? $waiting : []);
@@ -363,7 +370,9 @@ final class InvoiceTracer
                 $this->store->settleMoney($connection, $environment, $orderId, $ids($asked), false);
 
                 if ($open) {
-                    $previous = $trace;
+                    // One more invoice than the person was shown: an answer to what they saw must not count for it.
+                    $previous = array_diff($ids($asked), $shown) === [] ? $trace
+                        : $this->store->saveTrace($connection, $environment, $orderId, ['review_revision' => (int) $trace->review_revision + 1]);
                 } elseif ($asked !== []) {
                     $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
                         'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
