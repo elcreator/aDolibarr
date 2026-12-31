@@ -23,6 +23,16 @@ use Illuminate\Support\Facades\DB;
 
 // What a person decides on an invoice review, and what the decision counts for. Uses the fakes of InvoiceTraceTest.php.
 
+/** While $stops is true, the first matching write fails before it is made, on every database. */
+function adolibarrStopsAt(string $write, bool &$stops): void
+{
+    DB::connection()->beforeExecuting(function (string $sql) use ($write, &$stops): void {
+        if ($stops && preg_match($write, $sql) === 1) {
+            throw new RuntimeException('interrupted');
+        }
+    });
+}
+
 beforeEach(function () {
     $this->app = adolibarrBoot();
     Carbon::setTestNow('2026-12-22 10:00:00');
@@ -96,7 +106,9 @@ it('gives a money review a new revision when an invoice a person checked is foun
         new InvoiceStore(), unlinkedMoney: new UnlinkedMoney(fn () => throw new LogicException('Not asked without an order.'), fn () => null));
     // As after a detach that did not apply; the ledger cannot be told, because the order names no source.
     (new ExternalReferenceRepository())->attach(new ReferenceBinding(($this->tracer)()->binding('1001', '10'), '10', ['link' => 'linked']));
-    DB::table('afina_external_refs')->where('entity_type', OrderExporter::ENTITY)->update(['metadata' => DB::raw("json_remove(metadata, '$.commerce_source')")]);
+    foreach (DB::table('afina_external_refs')->where('entity_type', OrderExporter::ENTITY)->get() as $row) {
+        DB::table('afina_external_refs')->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['commerce_source' => 1]))]);
+    }
 
     expect($tells()->trace('1001')->review_revision)->toBe($revision + 1)->and(($this->open)()->details['invoice_ids'])->toBe('10, 11')
         ->and($tells()->trace('1001')->review_revision)->toBe($revision + 1);
@@ -138,14 +150,13 @@ it('rolls an interrupted reading back, and the next one raises the revision once
     adolibarrReadWith($this, ['10', '11', '12']);
     $revision = adolibarrReadWith($this, ['11', '12'])->review_revision;
     $this->dolibarr->order('2', ['12'], false);
-    DB::statement("CREATE TRIGGER stop BEFORE DELETE ON afina_external_refs BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
-    DB::statement("CREATE TRIGGER stop_update BEFORE UPDATE ON afina_external_refs BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+    $stops = true;
+    adolibarrStopsAt('/^(delete from|update) .?afina_external_refs/', $stops);
 
     expect(adolibarrCaught(fn () => ($this->tracer)()->trace('1001'))->getMessage())->toContain('interrupted')
         ->and(($this->row)()->review_revision)->toBe($revision)->and(($this->link)('11')->link)->toBe('linked');
 
-    DB::statement('DROP TRIGGER stop');
-    DB::statement('DROP TRIGGER stop_update');
+    $stops = false;
 
     expect(($this->tracer)()->trace('1001')->review_revision)->toBe($revision + 1)->and(($this->tracer)()->trace('1001')->review_revision)->toBe($revision + 1);
 });
@@ -240,12 +251,13 @@ it('keeps nothing of an acceptance that was interrupted', function () {
     $this->issuer = 'fakturoid';
     adolibarrReadWith($this, ['10']);
     $id = ($this->open)()->id;
-    DB::statement("CREATE TRIGGER stop BEFORE UPDATE ON adolibarr_invoice_traces BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+    $stops = true;
+    adolibarrStopsAt('/^update .?adolibarr_invoice_traces/', $stops);
 
     expect(adolibarrCaught(fn () => $this->reviews->resolveWith($id, 'accept_issuer', 'manager:5', 'proforma'))->getMessage())->toContain('interrupted')
         ->and(($this->link)('10')->issuer_accepted_ts)->toBeNull();
 
-    DB::statement('DROP TRIGGER stop');
+    $stops = false;
     $this->reviews->resolveWith($id, 'accept_issuer', 'manager:5', 'proforma');
 
     expect(($this->open)())->toBeNull();
