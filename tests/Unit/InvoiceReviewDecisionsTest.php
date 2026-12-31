@@ -414,3 +414,16 @@ it('links an invoice by hand only for a manager who may capture payments', funct
         ->and(adolibarrCaught(fn () => $operations->reviewAct($act))->getMessage())->toContain(Permissions::CAPTURE)
         ->and($this->dolibarr->requests)->toBe([])->and(DB::table(InvoiceStore::LINKS)->count())->toBe(0);
 });
+
+it('says in every text of a review what it means, and that the money was not checked where it was not', function () {
+    $texts = require adolibarrPath('lang/en/global.php');
+    preg_match_all('/invoice_review_[a-z_]+/', (string) file_get_contents(adolibarrPath('src/Invoices/InvoiceReviews.php')), $used);
+
+    foreach (array_filter(array_unique($used[0]), static fn (string $key) => !str_ends_with($key, '_')) as $key) {
+        expect($texts)->toHaveKey($key);
+    }
+
+    expect($texts)->toHaveKeys(['invoice_review_close_environment_confirm', 'invoice_review_missing_remedy', 'invoice_review_unlinked_money_remedy', 'invoice_review_conflict_remedy', 'invoice_review_other_issuer_remedy'])
+        ->and($texts['invoice_review_close_environment_money_confirm'])->toContain('without checking the money')->and(strlen($texts['invoice_review_close_environment_money_confirm']))->toBeLessThanOrEqual(500)
+        ->and(strlen($texts['invoice_review_accept_issuer_confirm']))->toBeLessThanOrEqual(500);
+});

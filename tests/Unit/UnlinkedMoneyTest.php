@@ -29,6 +29,7 @@ use Illuminate\Support\Facades\DB;
 // Uses the fakes of InvoiceTraceTest.php and OrderExportTest.php.
 
 beforeEach(function () {
+    class_exists(ExternalMoneyLedger::class) || $this->markTestSkipped('Needs aFina 0.1.82, which has the money ledger.');
     $this->app = adolibarrBoot();
     Carbon::setTestNow('2026-12-22 10:00:00');
     $this->dolibarr = new AdolibarrFakeInvoices();

@@ -58,7 +58,7 @@ function adolibarrBoot(): Container
 /** Sets the time zone of the business in aFina; null leaves it open. An older aFina has none: the test is skipped. */
 function adolibarrBusinessZone(?string $zone): void
 {
-    class_exists(\Elcreator\aFina\Support\BusinessZone::class) || test()->markTestSkipped('Needs the time zone of the business in aFina.');
+    class_exists(\Elcreator\aFina\Support\BusinessZone::class) || test()->markTestSkipped('Needs aFina 0.1.92, which has the time zone of the business.');
     $settings = Capsule::table('afina_settings');
     $settings->clone()->where('kind', 'business_zone')->delete();
     $zone === null || $settings->insert(['kind' => 'business_zone', 'setting_id' => 'time_zone', 'value' => json_encode($zone), 'version' => 1]);
