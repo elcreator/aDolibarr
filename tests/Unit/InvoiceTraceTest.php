@@ -400,7 +400,7 @@ it('flags a Dolibarr invoice of an order aFina gave to another service', functio
     expect($tracer->trace('1001'))->state->toBe(InvoiceTracer::OTHER_ISSUER)->review_code->toBe(InvoiceTracer::REVIEW_OTHER_ISSUER)
         ->and($tracer->trace('1002'))->state->toBe(InvoiceTracer::LINKED)->review_code->toBeNull()
         ->and($asked)->toBe(['live/scommerce/1001', 'live/scommerce/1002'])
-        ->and(array_map(static fn ($a) => $a->key, (new InvoiceReviews(new InvoiceStore(), fn () => $tracer))->open(1)[0]->actions))->toBe(['recheck']);
+        ->and(array_map(static fn ($a) => $a->key, (new InvoiceReviews(new InvoiceStore(), fn () => $tracer))->open(1)[0]->actions))->toBe(['recheck', 'accept_issuer']);
 });
 
 it('keeps connections and environments apart', function () {
@@ -801,7 +801,7 @@ it('opens a review when it detaches an invoice whose money the ledger may count 
         ->and($ledger->position($order, 'EUR')->creditMinor)->toBe(15000)
         ->and($after->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)
         ->and($reviews->open(1))->toHaveCount(1)
-        ->and($reviews->open(1)[0]->details['invoice_ids'])->toBe(['10'])
+        ->and($reviews->open(1)[0]->details['invoice_ids'])->toBe('10')
         ->and(array_map(static fn ($a) => $a->key, $reviews->open(1)[0]->actions))->toBe([InvoiceReviews::MONEY_CHECKED]);
 
     // Read again, it stays the same review: not reopened, not closed.

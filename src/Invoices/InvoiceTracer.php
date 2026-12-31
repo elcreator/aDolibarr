@@ -281,7 +281,9 @@ final class InvoiceTracer
             && $row->link !== 'unlinked' && $row->invoice_status !== 'gone');
         $invoices = count($rows);
         // An abandoned invoice is history: only an active one competes with the other service.
-        $active = count(array_filter($rows, static fn (object $row) => $row->invoice_status !== 'abandoned'));
+        $competes = static fn (object $row): bool => in_array((string) $row->invoice_id, $ids, true) && !in_array($row->invoice_status, ['abandoned', 'gone'], true)
+            && $row->link !== 'unlinked';
+        $active = count(array_filter($all, $competes));
         $settled = array_filter($rows, static fn (object $row) => !in_array($row->invoice_status, ['paid', 'abandoned'], true) || $row->posting_status === 'not_posted') === [];
         $issuer = $this->issuer === null || $source === '' ? null : ($this->issuer)($environment, $source, $orderId);
         $state = match (true) {
@@ -300,13 +302,16 @@ final class InvoiceTracer
         // The column holds the server's time, and the day of a payment comes in UTC.
         $next = $begins !== null && $begins < $next ? Carbon::instance($begins)->setTimezone(date_default_timezone_get()) : $next;
 
-        return DB::transaction(function () use ($connection, $environment, $orderId, $base, $state, $refused, $next): object {
+        return DB::transaction(function () use ($connection, $environment, $orderId, $base, $state, $refused, $next, $competes): object {
             // The review as it is now, not as this reading found it: a person may have answered it meanwhile.
             $trace = $this->store->lockTrace($connection, $environment, $orderId);
             // Once every unlinked invoice still waiting for a check is linked again, the money counted for the order is its own again.
-            $moneyLeft = array_filter($this->store->links($connection, $environment, $orderId), self::awaitsMoneyCheck(...)) !== [];
+            $links = $this->store->links($connection, $environment, $orderId);
+            $moneyLeft = array_filter($links, self::awaitsMoneyCheck(...)) !== [];
+            $rivals = $state !== self::OTHER_ISSUER ? [] : array_values(array_map(static fn (object $row) => (string) $row->invoice_id,
+                array_filter($links, static fn (object $row) => $competes($row) && $row->issuer_accepted_at === null)));
 
-            return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($trace, $state, $moneyLeft, in_array(self::CONFLICT, $refused, true))
+            return $this->store->saveTrace($connection, $environment, $orderId, $base + $this->review($trace, $state, $moneyLeft, $rivals, in_array(self::CONFLICT, $refused, true))
                 + ['state' => $state, 'resume_invoice_id' => null, 'resume_progress' => null, 'checked_at' => Carbon::now(), 'next_check_at' => $next]);
         });
     }
@@ -347,9 +352,12 @@ final class InvoiceTracer
                 || ($this->unlinkedMoney !== null && $this->stillBound($orderId, $row)));
             // The open review is about these only: the others a person checked, or the ledger was told of them.
             $waiting = array_filter($rows, self::awaitsMoneyCheck(...));
+            // Closed unchecked while the connection worked in another environment: their money is asked about again.
+            $left = self::reviewInvoices($trace, null);
+            $owed = $open ? $waiting : array_filter($waiting, static fn (object $row) => in_array((string) $row->invoice_id, $left, true));
 
             if ($order !== null) {
-                $told = $ended + ($open ? $waiting : []);
+                $told = $ended + $owed;
 
                 // Before the detach: aFina locks the order's money first and then the reference.
                 foreach ($told as $row) {
@@ -358,15 +366,15 @@ final class InvoiceTracer
 
                 $this->store->settleMoney($connection, $environment, $orderId, $ids($told));
 
-                if ($open && $waiting !== []) {
+                if ($owed !== []) {
                     $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => null, 'review_revision' => (int) $trace->review_revision + 1,
-                        'review_opened_at' => null, 'decided_by' => self::SYSTEM, 'decided_action' => self::HANDED_OVER, 'decided_at' => Carbon::now(),
+                        'review_opened_at' => null, 'review_invoices' => null, 'decided_by' => self::SYSTEM, 'decided_action' => self::HANDED_OVER, 'decided_at' => Carbon::now(),
                         'decided_reason' => 'aFina looks at the money of the unlinked invoices itself now; what needs a person is in its external money reviews. Invoices: '
-                            . implode(', ', $ids($waiting))]);
+                            . implode(', ', $ids($owed))]);
                 }
             } else {
                 // One found still bound waits again, checked before or not: its money may have been counted anew.
-                $asked = array_intersect_key(array_filter($rows, self::mayHoldMoney(...)), $ended);
+                $asked = array_intersect_key(array_filter($rows, self::mayHoldMoney(...)), $ended) + $owed;
                 $this->store->settleMoney($connection, $environment, $orderId, $ids($asked), false);
 
                 if ($open) {
@@ -375,7 +383,7 @@ final class InvoiceTracer
                         : $this->store->saveTrace($connection, $environment, $orderId, ['review_revision' => (int) $trace->review_revision + 1]);
                 } elseif ($asked !== []) {
                     $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
-                        'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now()]);
+                        'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now(), 'review_invoices' => null]);
                 }
             }
 
@@ -519,24 +527,42 @@ final class InvoiceTracer
         }
     }
 
-    /** Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone. */
-    private function review(?object $trace, string $state, bool $moneyLeft, bool $conflict): array
+    /**
+     * Opens the review the state needs, keeps an open one of the same code, and closes it once the reading shows it gone.
+     *
+     * @param list<string> $rivals the invoices of an order of another issuer that nobody accepted
+     */
+    private function review(?object $trace, string $state, bool $moneyLeft, array $rivals, bool $conflict): array
     {
         if ($trace?->review_code === self::REVIEW_UNLINKED_MONEY && $moneyLeft) {
             return [];
         }
 
-        $code = match ($state) {
-            self::MISSING_LINK => self::REVIEW_MISSING,
-            self::OTHER_ISSUER => self::REVIEW_OTHER_ISSUER,
+        $code = match (true) {
+            $state === self::MISSING_LINK => self::REVIEW_MISSING,
+            $rivals !== [] => self::REVIEW_OTHER_ISSUER,
             default => $conflict ? self::REVIEW_CONFLICT : null,
         };
+        $changed = ['review_revision' => (int) ($trace?->review_revision ?? 0) + 1];
+        $invoices = ['review_invoices' => $rivals === [] ? null : json_encode($rivals)];
 
-        if ($code === ($trace?->review_code)) {
-            return [];
+        if ($code !== $trace?->review_code) {
+            return ['review_code' => $code, 'review_opened_at' => $code === null ? null : Carbon::now()] + $changed + $invoices;
         }
 
-        return ['review_code' => $code, 'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => $code === null ? null : Carbon::now()];
+        // One more invoice than the person was shown: an answer to what they saw must not count for it.
+        return $invoices + (array_diff($rivals, self::reviewInvoices($trace, $code)) === [] ? [] : $changed);
+    }
+
+    /**
+     * The invoices kept with a review of this code: those an open INVOICE_OTHER_ISSUER review shows (none before the first
+     * reading after the update), or, with null, those of a money review closed unchecked in another environment.
+     *
+     * @return list<string>
+     */
+    public static function reviewInvoices(?object $trace, ?string $code): array
+    {
+        return $trace === null || $trace->review_code !== $code ? [] : array_map('strval', (array) json_decode((string) $trace->review_invoices, true));
     }
 
     /**

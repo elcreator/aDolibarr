@@ -234,7 +234,7 @@ it('opens a review when another id has the binding of an invoice, until it is bo
     $item = $reviews->open(1)[0];
 
     expect($trace->review_code)->toBe(InvoiceTracer::REVIEW_CONFLICT)->and(($this->next)())->toBe('2026-12-23 10:00')
-        ->and($item->title)->toContain('invoice_review_conflict')->and($item->details['invoice_ids'])->toBe(['10'])->and($item->details['bound_ids'])->toBe(['99'])
+        ->and($item->title)->toContain('invoice_review_conflict')->and($item->details['invoice_ids'])->toBe('10')->and($item->details['bound_ids'])->toBe('99')
         ->and(fn () => $reviews->resolveWith($item->id, InvoiceReviews::RECHECK, 'admin', ''))->toThrow('under another invoice id')
         ->and($tracer->trace('1001')->review_revision)->toBe($trace->review_revision);
 
@@ -311,9 +311,9 @@ function adolibarrToldMovements(): array
     return DB::table(ExternalMoneyLedger::TABLE)->orderBy('id')->pluck('unbound_from')->map(static fn ($from) => $from !== null)->all();
 }
 
-function adolibarrAskedInvoices(InvoiceTracer $tracer): array
+function adolibarrAskedInvoices(InvoiceTracer $tracer): string
 {
-    return (new InvoiceReviews(new InvoiceStore(), fn () => $tracer))->open(1)[0]->details['invoice_ids'] ?? [];
+    return (new InvoiceReviews(new InvoiceStore(), fn () => $tracer))->open(1)[0]->details['invoice_ids'] ?? '';
 }
 
 it('asks only about the invoices of the open review, not one a person checked before', function () {
@@ -321,7 +321,7 @@ it('asks only about the invoices of the open review, not one a person checked be
     $this->dolibarr->order('2', ['11'], false);
     $old->trace('1001');
     $this->dolibarr->order('2', [], false);
-    expect($old->trace('1001')->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)->and(adolibarrAskedInvoices($old))->toBe(['11']);
+    expect($old->trace('1001')->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)->and(adolibarrAskedInvoices($old))->toBe('11');
 
     // Linked again, its money is the order's own: the checked invoice does not hold the review open.
     $this->dolibarr->order('2', ['11'], false);
@@ -332,7 +332,7 @@ it('asks only about the invoices of the open review, not one a person checked be
     $old->trace('1001');
     $this->dolibarr->order('2', ['11'], false);
     $old->trace('1001');
-    expect(adolibarrAskedInvoices($old))->toBe(['10']);
+    expect(adolibarrAskedInvoices($old))->toBe('10');
 });
 
 it('hands over only the invoices of the open review', function () {
@@ -379,7 +379,7 @@ it('does not list an invoice the ledger was told about in a later review of its 
     $this->dolibarr->order('2', ['11'], false);
     $old->trace('1001');
     $this->dolibarr->order('2', [], false);
-    expect($old->trace('1001')->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)->and(adolibarrAskedInvoices($old))->toBe(['11']);
+    expect($old->trace('1001')->review_code)->toBe(InvoiceTracer::REVIEW_UNLINKED_MONEY)->and(adolibarrAskedInvoices($old))->toBe('11');
 })->skip($noUnbound, 'aFina 0.1.86 tells its ledger');
 
 it('asks again about a checked invoice that is found still bound', function () {

@@ -118,6 +118,19 @@ final class InvoiceStore
     }
 
     /**
+     * Records that a person accepted these invoices of an order of another issuer. It stays with the invoice, whatever is
+     * read of it later; one accepted before keeps who accepted it.
+     *
+     * @param list<string> $invoiceIds
+     */
+    public function acceptIssuer(string $connectionId, string $environment, string $orderId, array $invoiceIds, string $actor, string $reason): void
+    {
+        DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId])
+            ->whereIn('invoice_id', $invoiceIds)->whereNull('issuer_accepted_at')
+            ->update(['issuer_accepted_at' => Carbon::now(), 'issuer_accepted_by' => $actor, 'issuer_accepted_reason' => $reason]);
+    }
+
+    /**
      * Makes an exported order known, so that its invoices are followed from the next run on. The export calls it when it
      * completes, and the order reconciliation for every export it reads, older ones included. Repeats change nothing.
      */
