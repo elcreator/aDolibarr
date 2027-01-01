@@ -379,7 +379,7 @@ it('takes in every old export page by page across runs, each once, without askin
         ->and(adolibarrRecord('10200')?->local->entityId)->toBe('6200')
         ->and($checkpoint->cursor['done'])->toBeTrue()
         ->and($this->list->highest)->toBe(0);
-});
+})->skip(fn () => !method_exists(ExternalReferenceRepository::class, 'page'), 'Needs aFina 0.1.84, which lists its references by page.');
 
 it('stops between pages when the run is out of time, and goes on from the last reference read', function () {
     ($this->export)();
@@ -412,7 +412,7 @@ it('stops between pages when the run is out of time, and goes on from the last r
 
     expect($records())->toBe(700)
         ->and($this->app->make(CheckpointRepository::class)->get($scope)->cursor['done'])->toBeTrue();
-});
+})->skip(fn () => !method_exists(ExternalReferenceRepository::class, 'page'), 'Needs aFina 0.1.84, which lists its references by page.');
 
 it('replaces a checkpoint of the old id scan by the first page once', function (array $old) {
     ($this->export)();
@@ -429,7 +429,7 @@ it('replaces a checkpoint of the old id scan by the first page once', function (
 })->with([
     'reading the deliveries' => [['offset' => 500, 'top' => 3]],
     'scanning ids' => [['id' => 500, 'to' => 1000, 'done' => false]],
-]);
+])->skip(fn () => !method_exists(ExternalReferenceRepository::class, 'page'), 'Needs aFina 0.1.84, which lists its references by page.');
 
 it('walks the references once after a finished id scan, which may have missed exports, and an older aFina keeps it finished', function (bool $paged) {
     ($this->export)();
@@ -450,7 +450,7 @@ it('walks the references once after a finished id scan, which may have missed ex
     } else {
         expect(adolibarrRecord())->toBeNull()->and($cursor)->toBe($finished);
     }
-})->with(['paged' => [true], 'id scan' => [false]]);
+})->with(['paged' => [true], 'id scan' => [false]])->skip(fn () => !method_exists(ExternalReferenceRepository::class, 'page'), 'Needs aFina 0.1.84, which lists its references by page.');
 
 it('compares an export that kept only a hash, and a person can close its review', function () {
     ($this->export)();

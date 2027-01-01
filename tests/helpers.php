@@ -58,7 +58,7 @@ function adolibarrBoot(): Container
 /** Sets the time zone of the business in aFina; null leaves it open. An older aFina has none: the test is skipped. */
 function adolibarrBusinessZone(?string $zone): void
 {
-    class_exists(\Elcreator\aFina\Support\BusinessZone::class) || test()->markTestSkipped('Needs the time zone of the business in aFina.');
+    class_exists(\Elcreator\aFina\Support\BusinessZone::class) || test()->markTestSkipped('Needs aFina 0.1.92, which has the time zone of the business.');
     $settings = Capsule::table('afina_settings');
     $settings->clone()->where('kind', 'business_zone')->delete();
     $zone === null || $settings->insert(['kind' => 'business_zone', 'setting_id' => 'time_zone', 'value' => json_encode($zone), 'version' => 1]);
@@ -142,5 +142,15 @@ function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $con
     // As the export does once it completes.
     if (($meta['verified'] ?? true) === true) {
         \Elcreator\aDolibarr\Invoices\InvoiceStore::seed($connection, $environment, $orderId, $dolibarrId, 'scommerce');
+    }
+}
+
+/** As an old export, which kept no commerce source of its order. */
+function adolibarrForgetSource(): void
+{
+    $refs = \Illuminate\Support\Facades\DB::table('afina_external_refs');
+
+    foreach ((clone $refs)->where('entity_type', \Elcreator\aDolibarr\Orders\OrderExporter::ENTITY)->get() as $row) {
+        (clone $refs)->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['commerce_source' => 1]))]);
     }
 }
