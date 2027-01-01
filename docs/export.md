@@ -453,7 +453,7 @@ An answer counts for the invoices the review showed (`invoice_ids` in its detail
 invoice waits, `INVOICE_UNLINKED_MONEY` and `INVOICE_OTHER_ISSUER` get a new revision: an answer to the old one is refused and changes
 nothing, so read the review again. Fewer invoices change no revision.
 
-*Link an invoice*, *Accept these invoices* and *Close without checking* are for people: an agent (`afina.review.act`) is
+*I checked the money*, *Link an invoice*, *Accept these invoices* and *Close without checking* are for people: an agent (`afina.review.act`) is
 refused.
 
 #### Accepting an invoice of another issuer's order

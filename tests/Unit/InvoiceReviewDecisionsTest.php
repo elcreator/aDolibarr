@@ -383,6 +383,13 @@ it('keeps the usual actions when the environment of the connection cannot be rea
 /** @return array{0: InvoiceReviews, 1: string, 2: array<string, string>} the reviews with one open that offers the action */
 function adolibarrOffering(object $test, string $action): array
 {
+    if ($action === 'money_checked') {
+        adolibarrReadWith($test, ['10', '11']);
+        adolibarrReadWith($test, ['11']);
+
+        return [$test->reviews, ($test->open)()->id, []];
+    }
+
     $test->issuer = $action === 'accept_issuer' ? 'fakturoid' : null;
     $test->dolibarr->order('2', $action === 'accept_issuer' ? ['10'] : []);
     ($test->tracer)()->trace('1001');
@@ -401,7 +408,7 @@ function adolibarrReviewOperations(object $test, string $channel, array $permiss
     return new Operations($test->app, new Access(5, $channel));
 }
 
-it('lets only a person accept, link by hand or close a review of the other environment', function (string $action) {
+it('lets only a person check money, accept, link by hand or close a review of the other environment', function (string $action) {
     [$reviews, $id, $inputs] = adolibarrOffering($this, $action);
     $all = [Permissions::VIEW, Permissions::MANAGE, Permissions::CAPTURE];
     $act = ['source' => InvoiceReviews::KEY, 'id' => $id, 'action' => $action, 'inputs' => $inputs, 'reason' => 'the owner said so', 'confirm' => true];
@@ -415,7 +422,7 @@ it('lets only a person accept, link by hand or close a review of the other envir
     adolibarrReviewOperations($this, Access::MANAGER, $all)->reviewAct($act);
 
     expect(($this->row)()->decided_by)->toBe('manager:5')->and(($this->row)()->review_code)->toBeNull();
-})->with(['accept_issuer', 'link', 'close_environment']);
+})->with(['accept_issuer', 'link', 'close_environment', 'money_checked']);
 
 it('links an invoice by hand only for a manager who may capture payments', function () {
     [, $id, $inputs] = adolibarrOffering($this, 'link');

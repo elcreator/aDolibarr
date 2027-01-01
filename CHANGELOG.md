@@ -40,7 +40,7 @@ Changes since 0.1.10. The number in brackets is the pull request.
 
 ### Changed
 
-- *Link an invoice*, *Accept these invoices* and *Close without checking* are for people. An agent is refused.
+- *I checked the money*, *Link an invoice*, *Accept these invoices* and *Close without checking* are for people. An agent is refused.
 - The time zone of Dolibarr is chosen from a list in the connection form instead of typed.
 - The connection form shows the API path, timeouts and retries that apply (`/api/index.php`, 20 s, 5 s, 2 retries, or those of your config file) instead of empty optional fields. Saving the form stores what it shows. A connection without values of its own keeps following the config file until then.
 - With an aFina that has the setting *Time zone of the business*, a new order is dated in that time zone. While it is not set, the time zone of the website counts. The day is kept with the order, so a later change of either setting moves no order that was sent or prepared. aFina's setup check of that setting shows the time zone orders are dated in. See [The day of an order](docs/export.md#the-day-of-an-order).

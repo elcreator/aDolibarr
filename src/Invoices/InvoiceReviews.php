@@ -31,7 +31,7 @@ final class InvoiceReviews implements ResolvesWithActionInputs
     public const CLOSE_ENVIRONMENT = 'close_environment';
 
     /** Never taken by an agent. aFina refuses it from 0.1.86 on, this package with every aFina. */
-    private const PEOPLE_ONLY = [self::LINK, self::ACCEPT_ISSUER, self::CLOSE_ENVIRONMENT];
+    private const PEOPLE_ONLY = [self::LINK, self::ACCEPT_ISSUER, self::CLOSE_ENVIRONMENT, self::MONEY_CHECKED];
     private const NEEDS_REASON = [self::ACCEPT_ISSUER, self::CLOSE_ENVIRONMENT];
     /** How many invoice ids fit in one detail: aFina cuts a longer text. */
     private const IDS_PER_DETAIL = 8;
@@ -228,7 +228,8 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         $missing = $trace->review_code === InvoiceTracer::REVIEW_MISSING;
         $money = $trace->review_code === InvoiceTracer::REVIEW_UNLINKED_MONEY;
         $elsewhere = $this->elsewhere($trace);
-        $actions = [$money ? new ReviewAction(self::MONEY_CHECKED, 'aDolibarr::global.invoice_review_money_checked', needsConfirm: true)
+        // As arrays: an aFina before 0.1.86 has no `people_only` and leaves it out.
+        $actions = [$money ? ReviewAction::from(['key' => self::MONEY_CHECKED, 'label' => 'aDolibarr::global.invoice_review_money_checked', 'confirm' => true, 'people_only' => true])
             : new ReviewAction(self::RECHECK, 'aDolibarr::global.invoice_review_recheck')];
         $text = match (true) {
             $missing => 'invoice_review_missing',
@@ -239,7 +240,6 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         // For the money review the unlinked invoices that still wait, for another issuer those the review was shown with.
         $invoices = $money ? $this->unchecked($trace) : InvoiceTracer::reviewInvoices($trace, InvoiceTracer::REVIEW_OTHER_ISSUER);
 
-        // As arrays: an aFina before 0.1.86 has no `people_only` and leaves it out.
         if ($elsewhere) {
             $actions = [ReviewAction::from(['key' => self::CLOSE_ENVIRONMENT, 'label' => 'aDolibarr::global.invoice_review_close_environment', 'people_only' => true,
                 'confirm' => 'aDolibarr::global.invoice_review_close_environment_' . ($money ? 'money_confirm' : 'confirm')])];
