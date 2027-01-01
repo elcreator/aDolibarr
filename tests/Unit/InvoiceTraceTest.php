@@ -180,7 +180,7 @@ it('traces one order on two invoices with a partial payment and a credit note, e
             'payments' => [['ref' => 'PAY2612-0001', 'amount_minor' => 4000, 'date' => '2026-12-07T00:00:00Z', 'type' => 'VIR']]])
         ->and($first['credit'])->toBe(['status' => 'none', 'credited_minor' => 0, 'credit_notes' => []])
         ->and($second['payment']['status'])->toBe('none')
-        ->and($second['credit'])->toBe(['status' => 'partial', 'credited_minor' => 2000,
+        ->and($second['credit'])->toEqual(['status' => 'partial', 'credited_minor' => 2000,
             'credit_notes' => [['id' => '12', 'ref' => 'AV2612-0001', 'amount_minor' => 2000, 'date' => '2026-12-06T00:00:00Z']]])
         ->and($view['balance'])->toBe(['invoiced_minor' => 15000, 'paid_minor' => 4000, 'credited_minor' => 2000, 'remaining_minor' => 9000])
         ->and($view['currency'])->toBe('EUR');

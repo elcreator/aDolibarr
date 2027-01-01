@@ -147,8 +147,9 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             $this->decide($trace, $action, $actor, $reason, true, function () use ($trace): array {
                 // Under the lock these are at most the ones shown: one more would have changed the revision.
                 $unchecked = $this->unchecked($trace);
-                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, InvoiceTracer::inView($unchecked));
-                $rest = array_slice($unchecked, InvoiceTracer::IN_VIEW);
+                $shown = self::inView($trace, $unchecked);
+                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, $shown);
+                $rest = array_values(array_diff($unchecked, $shown));
 
                 // Kept for the next reading, which asks about them.
                 return $rest === [] ? [] : ['review_invoices' => json_encode($rest), 'next_check_at' => Carbon::now()];
@@ -216,6 +217,21 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             $this->store->links((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id), InvoiceTracer::awaitsMoneyCheck(...))));
     }
 
+    /**
+     * Those of the invoices the review was shown with. One that only came into view since, as another was linked again,
+     * waits for the next reading, which gives the review a new revision.
+     *
+     * @param list<string> $invoices
+     * @return list<string>
+     */
+    private static function inView(object $trace, array $invoices): array
+    {
+        $shown = InvoiceTracer::reviewInvoices($trace, (string) $trace->review_code);
+
+        // A review from before the update kept none.
+        return InvoiceTracer::inView($shown === [] ? $invoices : array_values(array_intersect($invoices, $shown)));
+    }
+
     /** The open trace a review id names, at the revision it was shown with. */
     private function trace(string $id): ?object
     {
@@ -244,6 +260,7 @@ final class InvoiceReviews implements ResolvesWithActionInputs
         };
         // For the money review the unlinked invoices that still wait, for another issuer those the review was shown with.
         $invoices = $money ? $this->unchecked($trace) : InvoiceTracer::reviewInvoices($trace, InvoiceTracer::REVIEW_OTHER_ISSUER);
+        $shown = self::inView($trace, $invoices);
 
         if ($elsewhere) {
             $actions = [ReviewAction::from(['key' => self::CLOSE_ENVIRONMENT, 'label' => 'aDolibarr::global.invoice_review_close_environment', 'people_only' => true,
@@ -265,8 +282,8 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             title: $this->text($text, ['order' => (string) $trace->order_id]),
             remedy: $this->text($elsewhere ? 'invoice_review_other_environment_remedy' : $text . '_remedy'),
             details: ['order_id' => (string) $trace->order_id, 'dolibarr_order_id' => (string) $trace->dolibarr_order_id, 'environment' => (string) $trace->environment,
-                'checked_at' => $trace->checked_at === null ? null : (string) $trace->checked_at] + self::listed('invoice_ids', InvoiceTracer::inView($invoices))
-                + (count($invoices) > InvoiceTracer::IN_VIEW ? ['more_invoices' => count($invoices) - InvoiceTracer::IN_VIEW] : [])
+                'checked_at' => $trace->checked_at === null ? null : (string) $trace->checked_at] + self::listed('invoice_ids', $shown)
+                + (count($invoices) > count($shown) ? ['more_invoices' => count($invoices) - count($shown)] : [])
                 + ($trace->review_code === InvoiceTracer::REVIEW_CONFLICT ? $this->conflicts($trace) : []),
             actions: $actions,
             closableBy: ReviewItem::CLOSABLE_ACTIONS_ONLY,

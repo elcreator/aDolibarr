@@ -332,6 +332,33 @@ it('gives the review a new revision when an invoice that did not fit comes into 
         ->and(adolibarrReadWith($this, array_slice($ids, 1))->review_revision)->toBe($revision + 1);
 });
 
+it('does not count an answer about money for an invoice that came into view when a shown one was linked again', function () {
+    $ids = array_map('strval', range(2001, 2121));
+
+    foreach ($ids as $id) {
+        $this->dolibarr->invoice($id, '1.00000000', ['2'], '0', 2);
+        $this->dolibarr->payments[$id] = [];
+    }
+
+    adolibarrReadWith($this, $ids);
+    $revision = adolibarrReadWith($this, [])->review_revision;
+    // As a reading does first: the link is stored before the review is looked at again.
+    DB::table(InvoiceStore::LINKS)->where('invoice_id', '2001')->update(['link' => 'linked']);
+    $shown = ($this->open)()->toArray();
+
+    expect(implode(', ', $shown['details']))->not->toContain('2001')->not->toContain('2121')->and($shown['details']['more_invoices'])->toBe('1');
+
+    DB::beginTransaction();
+    $this->dolibarr->order('2', ['2001'], false);
+    expect(($this->tracer)()->trace('1001')->review_revision)->toBe($revision + 1)->and(implode(', ', ($this->open)()->toArray()['details']))->toContain('2121');
+    DB::rollBack();
+
+    $this->dolibarr->order('2', ['2001'], false);
+    $this->reviews->resolveWith($shown['id'], 'money_checked', 'manager:5', '');
+    expect(DB::table(InvoiceStore::LINKS)->whereNotNull('money_settled_at')->count())->toBe(119)
+        ->and(($this->link)('2121')->money_settled_at)->toBeNull()->and(($this->open)()->details['invoice_ids'])->toBe('2121');
+});
+
 it('shows a binding conflict once the invoices of the other issuer are accepted', function () {
     $this->issuer = 'fakturoid';
     (new ExternalReferenceRepository())->attach(new ReferenceBinding(($this->tracer)()->binding('1001', '10'), '99'));

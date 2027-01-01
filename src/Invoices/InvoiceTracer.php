@@ -344,7 +344,6 @@ final class InvoiceTracer
             // First, so that a person's answer waits for this reading or this reading sees it.
             $trace = $this->store->lockTrace($connection, $environment, $orderId);
             $ids = static fn (array $of): array => array_values(array_map(static fn (object $row) => (string) $row->invoice_id, $of));
-            $shown = $ids(array_filter($this->store->links($connection, $environment, $orderId), self::awaitsMoneyCheck(...)));
             $marked = $linked === null ? [] : $this->store->unlink($connection, $environment, $orderId, $linked);
             // One Dolibarr lists again but this cycle has not read yet is not among them.
             $rows = array_filter($this->store->links($connection, $environment, $orderId), static fn (object $row) => $row->link === 'unlinked'
@@ -382,11 +381,13 @@ final class InvoiceTracer
 
                 if ($open) {
                     // One more invoice than the person was shown: an answer to what they saw must not count for it.
-                    $previous = array_diff(self::inView($ids($asked)), self::inView($shown)) === [] ? $trace
-                        : $this->store->saveTrace($connection, $environment, $orderId, ['review_revision' => (int) $trace->review_revision + 1]);
+                    $view = self::inView($ids($asked));
+                    $was = self::reviewInvoices($trace, self::REVIEW_UNLINKED_MONEY);
+                    $previous = $view === $was ? $trace : $this->store->saveTrace($connection, $environment, $orderId, ['review_invoices' => json_encode($view)]
+                        + (array_diff($view, $was) === [] ? [] : ['review_revision' => (int) $trace->review_revision + 1]));
                 } elseif ($asked !== []) {
                     $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
-                        'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now(), 'review_invoices' => null]);
+                        'review_revision' => (int) ($trace?->review_revision ?? 0) + 1, 'review_opened_at' => Carbon::now(), 'review_invoices' => json_encode(self::inView($ids($asked)))]);
                 }
             }
 
