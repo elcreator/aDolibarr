@@ -9,7 +9,7 @@ Changes since 0.1.10. The number in brackets is the pull request.
 
 ### Upgrade notes
 
-- Update aFina first. aDolibarr now needs aFina 0.1.81 or newer (#23). aFina 0.1.84 or newer is needed to detach an invoice that Dolibarr unlinked, and to find every old export (#27). aFina 0.1.86 or newer, with its migrations run, is needed to settle the money of such an invoice in aFina.
+- Update aFina first. aDolibarr now needs aFina 0.1.84 or newer, as `composer.json` says (#37): also to detach an invoice that Dolibarr unlinked, and to find every old export (#27). aFina 0.1.86 or newer, with its migrations run, is needed to settle the money of such an invoice in aFina.
 - Run `php artisan migrate`: aDolibarr now has database tables of its own (#24). Stop queue workers during the update, so that none sends or reports a day the old way.
 - Set the new connection field `time_zone` to the time zone your Dolibarr server works in. Until then the connection is `degraded`: a connection you already have becomes so at its next check, such as "Test connection". Orders, payments and invoices go on as before. The check names the reason, and it clears once the time zone is saved and the connection is checked. See [Time zone of Dolibarr](docs/configuration.md#time-zone-of-dolibarr).
 - With `invoices.report_money` on and aFina 0.1.87 or newer, a payment date that Dolibarr gives as a number is now a day in that time zone. Set `time_zone` before the first run. Each payment already counted with another day opens an `EXTERNAL_MONEY_CASH_REDATED` review for a person. A payment with the same day opens none, and the day in Finance never changes by itself. See [Money in the ledger](docs/export.md#money-in-the-ledger).
