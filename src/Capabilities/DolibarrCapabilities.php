@@ -11,6 +11,7 @@ use Elcreator\aFina\Capabilities\CapabilityLevel;
 use Elcreator\aFina\Capabilities\CapabilityQuery;
 use Elcreator\aFina\Capabilities\CapabilityRegistry;
 use Elcreator\aFina\Capabilities\TransactionType;
+use Elcreator\aFina\Finance\Internal\CaptureTreatment;
 
 /**
  * What aDolibarr declares in aFina's capability registry (aFina with the registry only). The evidence is simulated:
@@ -19,6 +20,7 @@ use Elcreator\aFina\Capabilities\TransactionType;
 final class DolibarrCapabilities
 {
     private const TESTED_ON = '2026-12-22';
+    private const VOUCHER_TESTED_ON = '2026-12-31';
     private const VERSIONS = ['Dolibarr 20.0 (field names assumed from its source, not confirmed by a recording)'];
     private const TRACE_TEST = 'tests/Unit/InvoiceTraceTest.php::';
 
@@ -42,7 +44,7 @@ final class DolibarrCapabilities
             'What Dolibarr does not say stays unknown, never zero.',
         ];
 
-        return new CapabilityDeclaration(provider: DolibarrConnector::ID, package: 'elcreator/adolibarr', revision: 2, capabilities: [
+        return new CapabilityDeclaration(provider: DolibarrConnector::ID, package: 'elcreator/adolibarr', revision: 3, capabilities: [
             new Capability(
                 area: CapabilityArea::INVOICE,
                 transaction: TransactionType::SALE,
@@ -70,7 +72,30 @@ final class DolibarrCapabilities
                 limits: array_merge($followed, ['Two orders on one invoice: the balance of each order is not known.']),
                 manualRoute: 'Compare the order with its Dolibarr invoice in Dolibarr when aFina shows a review.',
             ),
+            ...self::vouchers(),
         ]);
+    }
+
+    /** @return list<Capability> gift cards used to pay; none before aFina 0.1.85, which does not say how a card is treated */
+    private static function vouchers(): array
+    {
+        return !class_exists(CaptureTreatment::class) ? [] : [new Capability(
+            area: CapabilityArea::VOUCHER,
+            transaction: TransactionType::SALE,
+            level: CapabilityLevel::ASSISTED,
+            evidence: new CapabilityEvidence('docs/export.md#gift-cards-used-to-pay',
+                'tests/Unit/OrderExportTest.php::books the use of a gift card by its treatment, although another payment completes the order',
+                self::VERSIONS, self::VOUCHER_TESTED_ON, CapabilityEvidence::SIMULATED),
+            effectiveFrom: self::VOUCHER_TESTED_ON,
+            limits: [
+                'It books a gift card used to pay by the treatment the gift card package gives; it decides none. A card without a treatment is a plain payment.',
+                'A single-purpose or promotional card needs its voucher_use mapping, and an unknown treatment holds the export until a person saves one.',
+                'The tax rules behind single-purpose and promotional cards are not verified for any country.',
+                'It books nothing when a card expires or is voided, when money goes back onto a card, or when a card is used after the export.',
+                'That Dolibarr stores, validates and invoices an order with the negative lines is not confirmed by a recording.',
+            ],
+            manualRoute: 'Let your accountant decide how each kind of card is treated and which Dolibarr services and accounts it uses; release expired cards in Dolibarr.',
+        )];
     }
 
     /**

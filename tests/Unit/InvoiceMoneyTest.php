@@ -770,7 +770,7 @@ it('opens no review for a counted payment whose number was taken for the same da
 function adolibarrNeedsDayZone(): void
 {
     adolibarrNeedsSiteDays();
-    property_exists(ExternalMovement::class, 'dayZone') || test()->markTestSkipped('The zone of a movement needs a newer aFina.');
+    property_exists(ExternalMovement::class, 'dayZone') || test()->markTestSkipped('The zone of a movement needs aFina 0.1.92.');
 }
 
 it('names the zone of Dolibarr with a payment, not that of the website or the business', function () {
@@ -812,7 +812,7 @@ it('holds a payment until its day begins where Dolibarr works', function (string
 
 it('holds a new day of a payment aFina has until it begins in the zone kept with it', function (?string $server) {
     adolibarrNeedsDayZone();
-    property_exists(Elcreator\aFina\Finance\External\MovementState::class, 'dayZone') || $this->markTestSkipped('Needs an aFina that tells the zone of a movement.');
+    property_exists(Elcreator\aFina\Finance\External\MovementState::class, 'dayZone') || $this->markTestSkipped('Needs aFina 0.1.92, which tells the zone of a movement.');
     // Kept in Los Angeles; the website and Dolibarr are both ahead of it now.
     ($this->paidOn)('Europe/Bratislava', '2026-12-22 15:00:00', '2026-12-22');
     ($this->tracer)(zone: 'America/Los_Angeles')->trace('1001');

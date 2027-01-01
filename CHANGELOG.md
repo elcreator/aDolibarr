@@ -13,6 +13,8 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - Run `php artisan migrate`: aDolibarr now has database tables of its own (#24). Stop queue workers during the update, so that none sends or reports a day the old way.
 - Set the new connection field `time_zone` to the time zone your Dolibarr server works in. Until then the connection is `degraded`: a connection you already have becomes so at its next check, such as "Test connection". Orders, payments and invoices go on as before. The check names the reason, and it clears once the time zone is saved and the connection is checked. See [Time zone of Dolibarr](docs/configuration.md#time-zone-of-dolibarr).
 - With `invoices.report_money` on and aFina 0.1.87 or newer, a payment date that Dolibarr gives as a number is now a day in that time zone. Set `time_zone` before the first run. Each payment already counted with another day opens an `EXTERNAL_MONEY_CASH_REDATED` review for a person. A payment with the same day opens none, and the day in Finance never changes by itself. See [Money in the ledger](docs/export.md#money-in-the-ledger).
+- Run `php artisan migrate` right after this update too: the invoice reviews keep the invoices they show in new columns. Until then no invoice reading completes.
+- *Link an invoice* on an `INVOICE_LINK_MISSING` review now needs the `afina_capture` permission. aFina gives it to nobody by itself, not even to administrators: grant it to the managers who link invoices.
 - The site needs its `schedule:run` cron line. The new command `adolibarr:recheck` runs every 15 minutes and reads exported orders and their invoices again (#23, #24).
 - The first runs read the orders exported earlier, a part in each run, and open a review for every order that was changed in Dolibarr. To start later, set `recheck.interval_minutes` to `0` (#23).
 - New settings under `recheck` (#23) and `invoices` (#24) work with their defaults. See [Configuration](docs/configuration.md).
@@ -32,9 +34,13 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - aFina's capability overview shows what aDolibarr can do with a Dolibarr connection (#26).
 - The payments and credit notes on the invoices of an order can count for the order in aFina. This is off: switch on `invoices.report_money` only where customers pay into Dolibarr directly. It needs aFina 0.1.82 or newer and `php artisan migrate`. See [Money in the ledger](docs/export.md#money-in-the-ledger).
 - The command `adolibarr:order-days` lists exported orders whose day in Dolibarr is not the day kept with them, and names the time zone of that day. It changes nothing.
+- An `INVOICE_OTHER_ISSUER` review can be accepted with a reason, for example for a proforma. It counts for the invoices shown; another one opens the review again. Nothing is sent to Dolibarr and no issuer rule changes. See [Accepting an invoice](docs/export.md#accepting-an-invoice-of-another-issuers-order).
+- After a switch between test and live, an invoice review of the other environment can be closed with a reason. Nothing is read, and no money is checked or changed. The review opens again after switching back if its cause still stands.
+- aFina's capability overview also shows gift cards used to pay (aFina 0.1.85 or newer).
 
 ### Changed
 
+- *I checked the money*, *Link an invoice*, *Accept these invoices* and *Close without checking* are for people. An agent is refused.
 - The time zone of Dolibarr is chosen from a list in the connection form instead of typed.
 - The connection form shows the API path, timeouts and retries that apply (`/api/index.php`, 20 s, 5 s, 2 retries, or those of your config file) instead of empty optional fields. Saving the form stores what it shows. A connection without values of its own keeps following the config file until then.
 - With an aFina that has the setting *Time zone of the business*, a new order is dated in that time zone. While it is not set, the time zone of the website counts. The day is kept with the order, so a later change of either setting moves no order that was sent or prepared. aFina's setup check of that setting shows the time zone orders are dated in. See [The day of an order](docs/export.md#the-day-of-an-order).
@@ -45,6 +51,12 @@ Changes since 0.1.10. The number in brackets is the pull request.
 - With `invoices.report_money` on and aFina 0.1.87 or newer, its migrations run, the day of a payment is reported as a day, whatever form Dolibarr gives it in. Before, a website west of UTC recorded the day before. A payment dated on a day that has not begun on the website waits for it, without a review.
 - Payments that aFina 0.1.87 recorded a day early on such a website are not changed silently. For each one already counted, aFina opens an `EXTERNAL_MONEY_CASH_REDATED` review that names both days, and Finance keeps the day it has. A payment that still waits in a review takes the right day, with an event in its history. See [Money in the ledger](docs/export.md#money-in-the-ledger).
 - A cancelled shop order cancels its Dolibarr order only when that still has the exported customer and lines and was not changed. Otherwise a person decides, or the cancellation is tried again (#23).
+
+### Fixed
+
+- An open review about unlinked money changes when one more invoice waits, so an answer no longer counts for an invoice the person did not see.
+- The invoice reviews show the ids of their invoices in aFina. Before, the details left them out.
+- An answer given while the order was being read is no longer written over by that reading.
 
 ## 0.1.10 and earlier
 

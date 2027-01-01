@@ -3,6 +3,7 @@
 namespace Elcreator\aDolibarr\Invoices;
 
 use Carbon\Carbon;
+use Elcreator\aDolibarr\Orders\OrderDays;
 use Illuminate\Support\Facades\DB;
 
 /** The traces and invoice rows of adolibarr_invoice_traces and adolibarr_invoice_links. */
@@ -31,6 +32,12 @@ final class InvoiceStore
     public function traceById(int $id): ?object
     {
         return DB::table(self::TRACES)->where('id', $id)->first();
+    }
+
+    /** The trace as it is now, held until the transaction ends: whoever changes its review takes this lock first. */
+    public function lockTrace(string $connectionId, string $environment, string $orderId): ?object
+    {
+        return DB::table(self::TRACES)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId])->lockForUpdate()->first();
     }
 
     /** @param array<string, mixed> $values */
@@ -109,6 +116,19 @@ final class InvoiceStore
         DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId, 'link' => 'unlinked'])
             ->when($invoiceIds !== null, static fn ($q) => $q->whereIn('invoice_id', $invoiceIds))
             ->update(['money_settled_at' => $settled ? Carbon::now() : null]);
+    }
+
+    /**
+     * Records that a person accepted these invoices of an order of another issuer. It stays with the invoice, whatever is
+     * read of it later; one accepted before keeps who accepted it.
+     *
+     * @param list<string> $invoiceIds
+     */
+    public function acceptIssuer(string $connectionId, string $environment, string $orderId, array $invoiceIds, string $actor, string $reason): void
+    {
+        DB::table(self::LINKS)->where(['connection_id' => $connectionId, 'environment' => $environment, 'order_id' => $orderId])
+            ->whereIn('invoice_id', $invoiceIds)->whereNull('issuer_accepted_ts')
+            ->update(['issuer_accepted_ts' => Carbon::now()->getTimestamp(), 'issuer_accepted_zone' => OrderDays::siteZone(), 'issuer_accepted_by' => $actor, 'issuer_accepted_reason' => $reason]);
     }
 
     /**
