@@ -47,8 +47,12 @@ service provider registers itself through Laravel package discovery.
 
 ```sh
 cd core
-composer require elcreator/adolibarr
+php artisan package:installrequire elcreator/adolibarr "*"
+php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 Public defaults live in `config/aDolibarr.php`; override them in
 `core/custom/config/cms/settings/aDolibarr.php`. Never put an API key into a config file.
