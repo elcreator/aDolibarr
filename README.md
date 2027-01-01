@@ -36,7 +36,7 @@ The export is idempotent (found again by `ref_ext`), keeps the shop's VAT and to
 - Dolibarr with the REST API enabled and an API key of a dedicated API user
 - Optional: eMCP (`evolution-cms/emcp`) for the [MCP tools](docs/mcp.md)
 
-It needs aFina 0.1.81 or newer, which composer requires. If an older aFina is still in place, aDolibarr registers
+It needs aFina 0.1.84 or newer, which composer requires. If an older aFina is still in place, aDolibarr registers
 no consumer and logs one error that says what is missing.
 "Test connection" fails with `AFINA_TOO_OLD`, and `adolibarr.status` shows the same under `kernel`.
 
@@ -74,7 +74,7 @@ Public defaults live in `config/aDolibarr.php`; override them in
 
 ## Upgrade
 
-This version needs aFina 0.1.81 or newer, for its reconciliation of exported records. Update aFina first and run
+This version needs aFina 0.1.84 or newer, for its reconciliation of exported records. Update aFina first and run
 its migrations, then update aDolibarr:
 
 ```sh
