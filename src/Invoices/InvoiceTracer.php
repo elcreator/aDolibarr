@@ -51,6 +51,8 @@ final class InvoiceTracer
      * detach (see UnlinkedMoney), so a person checks it. It closes by their answer, once the ledger can be told, or once
      * the invoice is linked again.
      */
+    /** How many invoices a review shows: 15 details of 8 (InvoiceReviews), beside its other details. */
+    public const IN_VIEW = 120;
     public const REVIEW_UNLINKED_MONEY = 'INVOICE_UNLINKED_MONEY';
     /** aFina has the order's binding to the invoice under another invoice id, and never replaces it by itself. */
     public const REVIEW_CONFLICT = 'INVOICE_BINDING_CONFLICT';
@@ -375,11 +377,12 @@ final class InvoiceTracer
             } else {
                 // One found still bound waits again, checked before or not: its money may have been counted anew.
                 $asked = array_intersect_key(array_filter($rows, self::mayHoldMoney(...)), $ended) + $owed;
+                ksort($asked); // the order the review lists them in
                 $this->store->settleMoney($connection, $environment, $orderId, $ids($asked), false);
 
                 if ($open) {
                     // One more invoice than the person was shown: an answer to what they saw must not count for it.
-                    $previous = array_diff($ids($asked), $shown) === [] ? $trace
+                    $previous = array_diff(self::inView($ids($asked)), self::inView($shown)) === [] ? $trace
                         : $this->store->saveTrace($connection, $environment, $orderId, ['review_revision' => (int) $trace->review_revision + 1]);
                 } elseif ($asked !== []) {
                     $previous = $this->store->saveTrace($connection, $environment, $orderId, ['review_code' => self::REVIEW_UNLINKED_MONEY,
@@ -551,7 +554,7 @@ final class InvoiceTracer
         }
 
         // One more invoice than the person was shown: an answer to what they saw must not count for it.
-        return $invoices + (array_diff($rivals, self::reviewInvoices($trace, $code)) === [] ? [] : $changed);
+        return $invoices + (array_diff(self::inView($rivals), self::inView(self::reviewInvoices($trace, $code))) === [] ? [] : $changed);
     }
 
     /**
@@ -563,6 +566,17 @@ final class InvoiceTracer
     public static function reviewInvoices(?object $trace, ?string $code): array
     {
         return $trace === null || $trace->review_code !== $code ? [] : array_map('strval', (array) json_decode((string) $trace->review_invoices, true));
+    }
+
+    /**
+     * The invoices a review shows and an answer to it counts for: aFina shows 20 details, and the rest is asked about next.
+     *
+     * @param list<string> $invoices
+     * @return list<string>
+     */
+    public static function inView(array $invoices): array
+    {
+        return array_slice($invoices, 0, self::IN_VIEW);
     }
 
     /**

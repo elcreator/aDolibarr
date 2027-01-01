@@ -144,3 +144,13 @@ function adolibarrInvoiceExport(string $orderId, string $dolibarrId, string $con
         \Elcreator\aDolibarr\Invoices\InvoiceStore::seed($connection, $environment, $orderId, $dolibarrId, 'scommerce');
     }
 }
+
+/** As an old export, which kept no commerce source of its order. */
+function adolibarrForgetSource(): void
+{
+    $refs = \Illuminate\Support\Facades\DB::table('afina_external_refs');
+
+    foreach ((clone $refs)->where('entity_type', \Elcreator\aDolibarr\Orders\OrderExporter::ENTITY)->get() as $row) {
+        (clone $refs)->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['commerce_source' => 1]))]);
+    }
+}

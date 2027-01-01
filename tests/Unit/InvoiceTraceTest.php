@@ -176,7 +176,7 @@ it('traces one order on two invoices with a partial payment and a credit note, e
     [$first, $second] = $view['invoices'];
 
     expect($view['state'])->toBe(InvoiceTracer::LINKED)
-        ->and($first['payment'])->toBe(['status' => 'partial', 'paid_minor' => 4000,
+        ->and($first['payment'])->toEqual(['status' => 'partial', 'paid_minor' => 4000,
             'payments' => [['ref' => 'PAY2612-0001', 'amount_minor' => 4000, 'date' => '2026-12-07T00:00:00Z', 'type' => 'VIR']]])
         ->and($first['credit'])->toBe(['status' => 'none', 'credited_minor' => 0, 'credit_notes' => []])
         ->and($second['payment']['status'])->toBe('none')

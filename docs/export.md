@@ -449,7 +449,8 @@ keeps `handed_over` and a note with those invoice ids. An invoice whose money a 
 or handed over again, unless it is linked and unlinked anew, or its binding is found still in place. Any other review closes only when a fresh reading shows the cause gone. When it is still there, the
 action says so and the review stays open.
 
-An answer counts for the invoices the review showed (`invoice_ids` in its details, eight to a line). When one more
+An answer counts for the invoices the review showed (`invoice_ids` in its details, eight to a line, at most 120). `more_invoices` counts
+those that did not fit: the next review asks about them. When one more
 invoice waits, `INVOICE_UNLINKED_MONEY` and `INVOICE_OTHER_ISSUER` get a new revision: an answer to the old one is refused and changes
 nothing, so read the review again. Fewer invoices change no revision.
 

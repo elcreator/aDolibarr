@@ -138,15 +138,20 @@ final class InvoiceReviews implements ResolvesWithActionInputs
 
             // The next reading may have another cause to show, which this review covered.
             $this->decide($trace, $action, $actor, $reason, true, fn () => $this->store->acceptIssuer((string) $trace->connection_id,
-                (string) $trace->environment, (string) $trace->order_id, $invoices, $actor, $reason), ['next_check_at' => Carbon::now()]);
+                (string) $trace->environment, (string) $trace->order_id, InvoiceTracer::inView($invoices), $actor, $reason), ['next_check_at' => Carbon::now()]);
 
             return;
         }
 
         if ($action === self::MONEY_CHECKED && $money) {
-            $this->decide($trace, $action, $actor, $reason, true, function () use ($trace): void {
+            $this->decide($trace, $action, $actor, $reason, true, function () use ($trace): array {
                 // Under the lock these are at most the ones shown: one more would have changed the revision.
-                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, $this->unchecked($trace));
+                $unchecked = $this->unchecked($trace);
+                $this->store->settleMoney((string) $trace->connection_id, (string) $trace->environment, (string) $trace->order_id, InvoiceTracer::inView($unchecked));
+                $rest = array_slice($unchecked, InvoiceTracer::IN_VIEW);
+
+                // Kept for the next reading, which asks about them.
+                return $rest === [] ? [] : ['review_invoices' => json_encode($rest), 'next_check_at' => Carbon::now()];
             });
 
             try {
@@ -198,8 +203,8 @@ final class InvoiceReviews implements ResolvesWithActionInputs
                 throw new ReviewException(self::CHANGED);
             }
 
-            $with === null || $with();
-            $this->store->saveTrace(...[...$key, $values + ($close ? ['review_code' => null, 'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null, 'review_invoices' => null] : [])
+            $more = $with === null ? null : $with();
+            $this->store->saveTrace(...[...$key, (is_array($more) ? $more : []) + $values + ($close ? ['review_code' => null, 'review_revision' => (int) $trace->review_revision + 1, 'review_opened_at' => null, 'review_invoices' => null] : [])
                 + ['decided_by' => $actor, 'decided_action' => $action, 'decided_reason' => $reason === '' ? null : $reason, 'decided_at' => Carbon::now()]]);
         });
     }
@@ -260,7 +265,8 @@ final class InvoiceReviews implements ResolvesWithActionInputs
             title: $this->text($text, ['order' => (string) $trace->order_id]),
             remedy: $this->text($elsewhere ? 'invoice_review_other_environment_remedy' : $text . '_remedy'),
             details: ['order_id' => (string) $trace->order_id, 'dolibarr_order_id' => (string) $trace->dolibarr_order_id, 'environment' => (string) $trace->environment,
-                'checked_at' => $trace->checked_at === null ? null : (string) $trace->checked_at] + self::listed('invoice_ids', $invoices)
+                'checked_at' => $trace->checked_at === null ? null : (string) $trace->checked_at] + self::listed('invoice_ids', InvoiceTracer::inView($invoices))
+                + (count($invoices) > InvoiceTracer::IN_VIEW ? ['more_invoices' => count($invoices) - InvoiceTracer::IN_VIEW] : [])
                 + ($trace->review_code === InvoiceTracer::REVIEW_CONFLICT ? $this->conflicts($trace) : []),
             actions: $actions,
             closableBy: ReviewItem::CLOSABLE_ACTIONS_ONLY,

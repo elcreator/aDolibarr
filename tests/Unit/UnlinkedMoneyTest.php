@@ -7,7 +7,6 @@ use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Invoices\MoneyReporter;
 use Elcreator\aDolibarr\Invoices\UnlinkedMoney;
-use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Orders\OrderExportSettings;
 use Elcreator\aDolibarr\Reconciliation\OrderAccess;
 use Elcreator\aDolibarr\Sync\SyncScope;
@@ -162,7 +161,7 @@ it('asks a person itself while the ledger cannot be told, and hands over once it
 
     if ($why === 'source') {
         // An old export kept no source, and the shop cannot show the order now.
-        DB::table('afina_external_refs')->where('entity_type', OrderExporter::ENTITY)->update(['metadata' => DB::raw("json_remove(metadata, '$.commerce_source')")]);
+        adolibarrForgetSource();
         $this->source = '';
     } else {
         foreach ($columns as $column) {

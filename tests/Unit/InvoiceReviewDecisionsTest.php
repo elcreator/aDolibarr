@@ -8,7 +8,6 @@ use Elcreator\aDolibarr\Invoices\InvoiceReviews;
 use Elcreator\aDolibarr\Invoices\InvoiceStore;
 use Elcreator\aDolibarr\Invoices\InvoiceTracer;
 use Elcreator\aDolibarr\Invoices\UnlinkedMoney;
-use Elcreator\aDolibarr\Orders\OrderExporter;
 use Elcreator\aDolibarr\Sync\SyncScope;
 use Elcreator\aFina\Admin\Access;
 use Elcreator\aFina\Admin\Operations;
@@ -106,9 +105,7 @@ it('gives a money review a new revision when an invoice a person checked is foun
         new InvoiceStore(), unlinkedMoney: new UnlinkedMoney(fn () => throw new LogicException('Not asked without an order.'), fn () => null));
     // As after a detach that did not apply; the ledger cannot be told, because the order names no source.
     (new ExternalReferenceRepository())->attach(new ReferenceBinding(($this->tracer)()->binding('1001', '10'), '10', ['link' => 'linked']));
-    foreach (DB::table('afina_external_refs')->where('entity_type', OrderExporter::ENTITY)->get() as $row) {
-        DB::table('afina_external_refs')->where('id', $row->id)->update(['metadata' => json_encode(array_diff_key(json_decode($row->metadata, true), ['commerce_source' => 1]))]);
-    }
+    adolibarrForgetSource();
 
     expect($tells()->trace('1001')->review_revision)->toBe($revision + 1)->and(($this->open)()->details['invoice_ids'])->toBe('10, 11')
         ->and($tells()->trace('1001')->review_revision)->toBe($revision + 1);
@@ -289,6 +286,50 @@ it('shows every invoice id in texts that aFina does not cut', function () {
     $shown = array_filter(($this->open)()->toArray()['details'], static fn (string $name) => str_starts_with($name, 'invoice_ids'), ARRAY_FILTER_USE_KEY);
 
     expect(explode(', ', implode(', ', $shown)))->toBe($ids);
+});
+
+it('counts an answer only for the invoices that fit in the review, and asks about the others next', function (string $action) {
+    $ids = array_map('strval', range(1001, 1125));
+    $money = $action === 'money_checked';
+    $money || $this->issuer = 'fakturoid';
+
+    foreach ($ids as $id) {
+        // Paid, so that there may be money to ask about.
+        $this->dolibarr->invoice($id, '1.00000000', ['2'], '0', 2);
+        $this->dolibarr->payments[$id] = [];
+    }
+
+    adolibarrReadWith($this, $ids);
+    $money && adolibarrReadWith($this, []);
+    $item = ($this->open)()->toArray();
+    $shown = static fn (array $item) => explode(', ', implode(', ', array_filter($item['details'], static fn (string $name) => str_starts_with($name, 'invoice_ids'), ARRAY_FILTER_USE_KEY)));
+
+    expect($shown($item))->toBe(array_slice($ids, 0, 120))->and($item['details']['more_invoices'])->toBe('5');
+
+    $this->reviews->resolveWith($item['id'], $action, 'manager:5', 'checked');
+    adolibarrReadWith($this, $money ? [] : $ids);
+    $next = ($this->open)()->toArray();
+
+    expect(DB::table(InvoiceStore::LINKS)->whereNotNull($money ? 'money_settled_at' : 'issuer_accepted_ts')->count())->toBe(120)
+        ->and($shown($next))->toBe(array_slice($ids, 120))->and($next['details'])->not->toHaveKey('more_invoices');
+
+    $this->reviews->resolveWith($next['id'], $action, 'manager:5', 'checked');
+    expect(adolibarrReadWith($this, $money ? [] : $ids)->review_code)->not->toBe($item['code']);
+})->with(['accept_issuer', 'money_checked']);
+
+it('gives the review a new revision when an invoice that did not fit comes into view', function () {
+    $this->issuer = 'fakturoid';
+    $ids = array_map('strval', range(1001, 1121));
+
+    foreach ($ids as $id) {
+        $this->dolibarr->invoice($id, '1.00000000', ['2'], '1.00000000');
+        $this->dolibarr->payments[$id] = [];
+    }
+
+    $revision = adolibarrReadWith($this, $ids)->review_revision;
+
+    expect(adolibarrReadWith($this, $ids)->review_revision)->toBe($revision)
+        ->and(adolibarrReadWith($this, array_slice($ids, 1))->review_revision)->toBe($revision + 1);
 });
 
 it('shows a binding conflict once the invoices of the other issuer are accepted', function () {
